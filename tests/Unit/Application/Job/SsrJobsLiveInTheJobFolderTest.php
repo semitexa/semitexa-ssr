@@ -40,7 +40,10 @@ final class SsrJobsLiveInTheJobFolderTest extends TestCase
             if (str_starts_with($relative, 'Application/Job/')) {
                 continue;
             }
-            if (preg_match('/#\[AsScheduledJob\b|implements\s+[^{]*\bScheduledJobInterface\b/', self::code((string) file_get_contents($file->getPathname()))) === 1) {
+            // A file this cannot read is a file it cannot vouch for, not a file with no job in it.
+            $source = file_get_contents($file->getPathname());
+            self::assertIsString($source, "cannot read {$relative}");
+            if (preg_match('/#\[AsScheduledJob\b|implements\s+[^{]*\bScheduledJobInterface\b/', self::code($source)) === 1) {
                 $outside[] = $relative;
             }
         }

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Semitexa\Ssr\Application\Service\Seo\Sitemap\Job;
+namespace Semitexa\Ssr\Application\Job\Sitemap;
 
 use Semitexa\Core\Attribute\AsService;
 use Semitexa\Core\Attribute\InjectAsReadonly;

@@ -66,6 +66,11 @@ final class SseWakeSubscriber
 
     private ?\Predis\Client $activeConnection = null;
 
+    /** The live subscription, for the heartbeat's PING; null between connections. */
+    private ?\Predis\PubSub\Consumer $activePubSub = null;
+
+    private readonly SseWakeHeartbeat $heartbeat;
+
     private ?int $keepAliveTimerId = null;
 
     private readonly ReconnectAlarmPolicy $alarm;
@@ -78,6 +83,7 @@ final class SseWakeSubscriber
         private readonly ?SsePendingSweep $sweep = null,
     ) {
         $this->alarm = $alarm ?? new ReconnectAlarmPolicy();
+        $this->heartbeat = new SseWakeHeartbeat();
     }
 
     /** Is a subscription confirmed right now, so that a wake published from here on arrives? */
@@ -117,6 +123,7 @@ final class SseWakeSubscriber
                 try {
                     $this->wakeTableDeliveries();
                     $this->sweepPendingIfDue();
+                    $this->beat(hrtime(true) / 1_000_000_000);
                 } catch (\Throwable $e) {
                     StaticLoggerBridge::error('ssr', 'SSE deliver-table wake failed', ['exception' => $e::class, 'message' => $e->getMessage()]);
                 }
@@ -154,6 +161,7 @@ final class SseWakeSubscriber
             try {
                 /** @var \Predis\PubSub\Consumer $pubsub */
                 $pubsub = $connection->pubSubLoop(['subscribe' => [SseRedisSessionQueue::WAKE_CHANNEL]]);
+                $this->activePubSub = $pubsub;
 
                 // Predis yields each message as a stdClass ({kind, channel, payload}).
                 /** @var object{kind?: string, channel?: string, payload?: string} $message */
@@ -161,6 +169,8 @@ final class SseWakeSubscriber
                     $kind = Row::asString($message->kind ?? null);
                     if ($kind === 'subscribe') {
                         $this->onSubscribed();
+                    } elseif ($kind === 'pong') {
+                        $this->heartbeat->answered();
                     } elseif ($kind === 'message') {
                         $sessionId = Row::asString($message->payload ?? null);
                         StandingCoroutines::busy(fn () => $this->onMessage($sessionId));
@@ -171,6 +181,7 @@ final class SseWakeSubscriber
             } finally {
                 $this->markUnhealthy();
                 $this->activeConnection = null;
+                $this->activePubSub = null;
                 try {
                     $connection->disconnect();
                 } catch (\Throwable) {
@@ -249,6 +260,47 @@ final class SseWakeSubscriber
     public function sweepPendingIfDue(): int
     {
         return $this->healthy && $this->sweep !== null ? $this->sweep->runIfDue() : 0;
+    }
+
+    /**
+     * The heartbeat, on the loop's timer: PING a subscription that reads
+     * healthy, and drop one that has not answered, so a connection the network
+     * dropped half-way is found in seconds instead of never. The PING is
+     * written from the timer while the loop's coroutine reads the same
+     * connection: one writer and one reader, which a socket allows. The drop is
+     * {@see self::stop()}'s, without the teardown: the parked read fails, and
+     * the loop reports it on the alarm ladder and reconnects.
+     *
+     * @return SseWakeHeartbeat::PING|SseWakeHeartbeat::DROP|SseWakeHeartbeat::NOTHING
+     */
+    public function beat(float $now): string
+    {
+        $action = $this->heartbeat->tick($now, $this->healthy && !$this->stopping);
+        if ($action === SseWakeHeartbeat::NOTHING) {
+            return $action;
+        }
+        if ($action === SseWakeHeartbeat::PING) {
+            try {
+                $this->activePubSub?->ping('semitexa-sse-wake');
+
+                return $action;
+            } catch (\Throwable) {
+                // A PING that cannot be written is the same news as one never answered.
+            }
+        }
+
+        StaticLoggerBridge::warning('ssr', 'SSE wake subscription stopped answering PING; reconnecting', [
+            'timeout_seconds' => SseWakeHeartbeat::TIMEOUT_SECONDS,
+        ]);
+        $this->markUnhealthy();
+        $connection = $this->activeConnection;
+        try {
+            $connection?->disconnect();
+        } catch (\Throwable) {
+            // Best-effort: the loop's own finally discards it too.
+        }
+
+        return SseWakeHeartbeat::DROP;
     }
 
     /** A wake arrived: the session's loop, if this worker holds it, goes round now. */

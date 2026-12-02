@@ -25,7 +25,7 @@ final class SsrFacadeWiringTest extends TestCase
         use Semitexa\Ssr\Application\Service\Server\SsrFacadeWiring;
         use Semitexa\Ssr\Application\Service\Template\ModuleTemplateRegistry;
 
-        $report = ['before' => null, 'after' => null, 'rendered' => null, 'again' => null];
+        $report = ['before' => null, 'after' => null, 'rendered' => null, 'again' => null, 'forced' => null];
         try {
             ModuleTemplateRegistry::getTwig();
             $report['before'] = 'built';
@@ -48,13 +48,22 @@ final class SsrFacadeWiringTest extends TestCase
             } catch (\LogicException $e) {
                 $report['again'] = 'kept';
             }
+
+            // The boot is not a repeat: the listener passes force and pushes every time it runs.
+            ContainerFactory::get()->get(SsrFacadeWiring::class)->wire(force: true);
+            try {
+                ModuleTemplateRegistry::getModulePaths();
+                $report['forced'] = 'pushed';
+            } catch (\LogicException $e) {
+                $report['forced'] = 'kept';
+            }
         } catch (\Throwable $e) {
             $report['after'] = get_class($e) . ': ' . $e->getMessage();
         }
         echo json_encode($report);
         PHP;
 
-    /** @return array{before: ?string, after: ?string, rendered: ?string, again: ?string} */
+    /** @return array{before: ?string, after: ?string, rendered: ?string, again: ?string, forced: ?string} */
     private function freshProcess(): array
     {
         $autoload = dirname((string) (new \ReflectionClass(\Composer\Autoload\ClassLoader::class))->getFileName(), 2) . '/autoload.php';
@@ -92,5 +101,12 @@ final class SsrFacadeWiringTest extends TestCase
     {
         // The setters replace wholesale: a repeat would discard whatever was written since the first wiring.
         self::assertSame('kept', $this->freshProcess()['again']);
+    }
+
+    #[Test]
+    public function the_worker_boot_pushes_every_time_it_runs(): void
+    {
+        // The listener passes force: the console commands that build a listener of their own rely on it.
+        self::assertSame('pushed', $this->freshProcess()['forced']);
     }
 }

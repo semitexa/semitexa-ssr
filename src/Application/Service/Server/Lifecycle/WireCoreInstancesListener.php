@@ -36,8 +36,8 @@ use Semitexa\Ssr\Application\Service\Server\SsrFacadeWiring;
  *
  * 2026-12-02 (tk-mail-template-cannot-render-in-the-scheduler-worker): the seven
  * pushes that a TEMPLATE RENDER needs now live in {@see SsrFacadeWiring}, which this
- * listener calls first and which a process outside the HTTP worker (a scheduled job
- * sending a templated mail) calls itself; it is idempotent, so the order contract below
+ * listener calls first, every time it runs, and which a process outside the HTTP worker (a
+ * scheduled job sending a templated mail) calls itself, once: the order contract below
  * still holds here. The SSE slot, the request tracer and the page timeline stay in
  * this listener: server concerns, and the SSE facade's call sites are pinned by
  * `semitexa.staticFacadeAccess`.
@@ -102,7 +102,7 @@ final class WireCoreInstancesListener implements ServerLifecycleListenerInterfac
     public function handle(ServerLifecycleContext $context): void
     {
         // The facades that render a template: one wiring, shared with any process that renders outside this worker.
-        $this->facadeWiring->wire();
+        $this->facadeWiring->wire(force: true);
         AsyncResourceSseServer::setInstance($this->sseServer);
         $this->sseServer->setDeferredBlockOrchestrator($this->deferredBlockOrchestrator);
 

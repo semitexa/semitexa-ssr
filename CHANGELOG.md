@@ -7,13 +7,13 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 
 ## Unreleased
 
-### Fixed
-- A template can be rendered outside the HTTP worker: a scheduled job, a console
-  command, any process that is not a request. The facades that render a template
-  were wired only by the worker's start-up, so a templated mail sent from a
-  scheduled job failed on every retry with `render_failed` ("ModuleTemplateCatalog
-  requires ModuleRegistry instance"). `SsrFacadeWiring::wire()` wires them from the
-  container and is safe to call twice; the HTTP worker still wires them at start.
+### Added
+- `SsrFacadeWiring::wire()`: a process that is not the HTTP worker (a scheduled job,
+  a console command) can wire the facades that render a template before it renders
+  one. They were wired only by the worker's start-up, so such a process failed on its
+  first template with "ModuleTemplateCatalog requires ModuleRegistry instance"
+  (`semitexa/mail` calls it, so a templated mail sent from a scheduled job renders).
+  Safe to call twice; the HTTP worker still wires them at start, every time it boots.
 
 ## 2026.11.25.1338 — 2026-11-25
 

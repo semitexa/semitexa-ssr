@@ -36,7 +36,10 @@ use Semitexa\Ssr\Application\Service\Template\ModuleTemplateRegistry;
  * So a caller that renders a template outside the HTTP worker calls {@see wire()}
  * first. It is idempotent: in the HTTP worker the listener has already done it and
  * this is a no-op, and a second call never replaces what is wired (the setters
- * replace wholesale, so a repeat would discard state written since).
+ * replace wholesale, so a repeat would discard state written since). The listener
+ * itself passes `force: true`: it is the boot, and it pushes every time it runs, as
+ * it did before this service existed (the console commands that build a listener of
+ * their own and call handle() rely on a fresh push).
  *
  * What stays in the listener, on purpose: the SSE server slot, the request tracer
  * and the page timeline. They are server concerns a template render does not need,
@@ -68,9 +71,9 @@ final class SsrFacadeWiring
 
     private bool $wired = false;
 
-    public function wire(): void
+    public function wire(bool $force = false): void
     {
-        if ($this->wired) {
+        if ($this->wired && !$force) {
             return;
         }
         ComponentRegistry::setCatalog($this->componentCatalog);

@@ -14,23 +14,10 @@ use Semitexa\Core\Discovery\ClassDiscovery;
 use Semitexa\Core\Server\Lifecycle\ServerLifecycleContext;
 use Semitexa\Core\Server\Lifecycle\ServerLifecycleListenerInterface;
 use Semitexa\Core\Server\Lifecycle\ServerLifecyclePhase;
-use Semitexa\Ssr\Application\Service\Asset\AssetCollector;
-use Semitexa\Ssr\Application\Service\Asset\AssetManifestRegistry;
-use Semitexa\Ssr\Application\Service\Asset\ModuleAssetRegistry;
-use Semitexa\Ssr\Application\Service\Asset\ModuleAssetResolver;
 use Semitexa\Ssr\Application\Service\Async\AsyncResourceSseServer;
-use Semitexa\Ssr\Application\Service\Component\ComponentHtmlRenderer;
-use Semitexa\Ssr\Application\Service\Component\ComponentCatalog;
-use Semitexa\Ssr\Application\Service\Component\ComponentRegistry;
-use Semitexa\Ssr\Application\Service\Component\ComponentRenderer;
 use Semitexa\Ssr\Application\Service\DeferredBlockOrchestrator;
-use Semitexa\Ssr\Application\Service\Extension\TwigExtensionCatalog;
-use Semitexa\Ssr\Application\Service\Extension\TwigExtensionRegistry;
 use Semitexa\Ssr\Application\Service\Layout\LayoutSlotRegistry;
-use Semitexa\Ssr\Application\Service\Routing\RouteUrlBuilder;
-use Semitexa\Ssr\Application\Service\Routing\UrlGenerator;
-use Semitexa\Ssr\Application\Service\Template\ModuleTemplateCatalog;
-use Semitexa\Ssr\Application\Service\Template\ModuleTemplateRegistry;
+use Semitexa\Ssr\Application\Service\Server\SsrFacadeWiring;
 
 /**
  * Wires instance-based Core services (ClassDiscovery, ModuleRegistry, AttributeDiscovery)
@@ -47,9 +34,17 @@ use Semitexa\Ssr\Application\Service\Template\ModuleTemplateRegistry;
  * touches them earlier in boot — a property this listener owns, and which anything
  * adding a new boot-time writer must preserve.
  *
- * `tk-facades-retire-wiring` (2026-08-19): this is now the SINGLE facade-wiring
- * listener — every facade-slot push in the framework happens in the eight lines
- * below, including `AsyncResourceSseServer::setInstance()`. SSE *collaborator*
+ * 2026-12-02 (tk-mail-template-cannot-render-in-the-scheduler-worker): the seven
+ * pushes that a TEMPLATE RENDER needs now live in {@see SsrFacadeWiring}, which this
+ * listener calls first, every time it runs, and which a process outside the HTTP worker (a
+ * scheduled job sending a templated mail) calls itself, once: the order contract below
+ * still holds here. The SSE slot, the request tracer and the page timeline stay in
+ * this listener: server concerns, and the SSE facade's call sites are pinned by
+ * `semitexa.staticFacadeAccess`.
+ *
+ * `tk-facades-retire-wiring` (2026-08-19): this is the SINGLE facade-wiring
+ * listener — every facade-slot push in the framework happens in the lines
+ * below or in {@see SsrFacadeWiring}, including `AsyncResourceSseServer::setInstance()`. SSE *collaborator*
  * wiring no longer rides the facade at all: {@see WireTrackRConsumerListener}
  * (-20) and {@see WireSseServedPathsListener} (0) inject {@see \Semitexa\Ssr\Application\Service\Async\SseServer}
  * and mutate the container singleton directly, so their ordering relative to the
@@ -96,41 +91,18 @@ final class WireCoreInstancesListener implements ServerLifecycleListenerInterfac
     protected ContainerInterface $container;
 
     #[InjectAsReadonly]
-    protected RouteUrlBuilder $routeUrlBuilder;
-
-    #[InjectAsReadonly]
     protected DeferredBlockOrchestrator $deferredBlockOrchestrator;
-
-    #[InjectAsReadonly]
-    protected ComponentHtmlRenderer $componentHtmlRenderer;
-
-    #[InjectAsReadonly]
-    protected AssetManifestRegistry $assetManifestRegistry;
-
-    #[InjectAsReadonly]
-    protected ModuleAssetResolver $moduleAssetResolver;
-
-    #[InjectAsReadonly]
-    protected TwigExtensionCatalog $twigExtensionCatalog;
-
-    #[InjectAsReadonly]
-    protected ModuleTemplateCatalog $moduleTemplateCatalog;
-
-    #[InjectAsReadonly]
-    protected ComponentCatalog $componentCatalog;
 
     #[InjectAsReadonly]
     protected \Semitexa\Ssr\Application\Service\Async\SseServer $sseServer;
 
+    #[InjectAsReadonly]
+    protected SsrFacadeWiring $facadeWiring;
+
     public function handle(ServerLifecycleContext $context): void
     {
-        ComponentRegistry::setCatalog($this->componentCatalog);
-        ComponentRenderer::setRenderer($this->componentHtmlRenderer);
-        TwigExtensionRegistry::setCatalog($this->twigExtensionCatalog);
-        ModuleTemplateRegistry::setCatalog($this->moduleTemplateCatalog);
-        ModuleAssetRegistry::setResolver($this->moduleAssetResolver);
-        AssetCollector::setManifestRegistry($this->assetManifestRegistry);
-        UrlGenerator::setBuilder($this->routeUrlBuilder);
+        // The facades that render a template: one wiring, shared with any process that renders outside this worker.
+        $this->facadeWiring->wire(force: true);
         AsyncResourceSseServer::setInstance($this->sseServer);
         $this->sseServer->setDeferredBlockOrchestrator($this->deferredBlockOrchestrator);
 

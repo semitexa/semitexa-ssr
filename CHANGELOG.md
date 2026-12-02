@@ -5,6 +5,16 @@ Changes to `semitexa/ssr` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
+## Unreleased
+
+### Added
+- `SsrFacadeWiring::wire()`: a process that is not the HTTP worker (a scheduled job,
+  a console command) can wire the facades that render a template before it renders
+  one. They were wired only by the worker's start-up, so such a process failed on its
+  first template with "ModuleTemplateCatalog requires ModuleRegistry instance"
+  (`semitexa/mail` calls it, so a templated mail sent from a scheduled job renders).
+  Safe to call twice; the HTTP worker still wires them at start, every time it boots.
+
 ## 2026.11.25.1338 — 2026-11-25
 
 ### Fixed

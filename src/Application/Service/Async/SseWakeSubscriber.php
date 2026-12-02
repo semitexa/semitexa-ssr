@@ -289,11 +289,13 @@ final class SseWakeSubscriber
             }
         }
 
+        // Taken first: the log and the wake below may yield, and by then the
+        // loop may have moved on to a new connection, which is not the silent one.
+        $connection = $this->activeConnection;
         StaticLoggerBridge::warning('ssr', 'SSE wake subscription stopped answering PING; reconnecting', [
             'timeout_seconds' => SseWakeHeartbeat::TIMEOUT_SECONDS,
         ]);
         $this->markUnhealthy();
-        $connection = $this->activeConnection;
         try {
             $connection?->disconnect();
         } catch (\Throwable) {

@@ -5,7 +5,7 @@ Changes to `semitexa/ssr` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
-## Unreleased
+## 2026.12.02.0258 — 2026-12-02
 
 ### Added
 - `SsrFacadeWiring::wire()`: a process that is not the HTTP worker (a scheduled job,

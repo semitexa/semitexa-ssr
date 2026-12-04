@@ -6,6 +6,7 @@ namespace Semitexa\Ssr\Tests\Unit\Async;
 
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
+use Semitexa\Core\Attribute\AbstractPayloadRoute;
 use Semitexa\Core\Attribute\AsPublicPayload;
 use Semitexa\Core\Attribute\WatchScopes;
 use Semitexa\Core\Discovery\AttributeDiscovery;
@@ -42,21 +43,23 @@ final class SubscriptionWithoutAuthorizationTest extends TestCase
         self::assertFalse(class_exists('Semitexa\\NotInstalled\\Attribute\\AsProtectedPayload'));
 
         $classes = $this->createStub(ClassDiscovery::class);
-        $classes->method('findClassesWithAttributeInstanceof')->willReturn([
-            PublicFeedProbe::class,
-            ProtectedFeedWithoutAuthorizationProbe::class,
-        ]);
+        $classes->method('findClassesWithAttributeInstanceof')->willReturnCallback(
+            static fn (string $attribute): array => $attribute === AbstractPayloadRoute::class
+                ? [PublicFeedProbe::class, ProtectedFeedWithoutAuthorizationProbe::class]
+                : [],
+        );
         $modules = $this->createStub(ModuleRegistry::class);
         $modules->method('isClassActive')->willReturn(true);
-        $discovery = new AttributeDiscovery($classes, $modules, $this->createStub(RouteRegistry::class));
-        $diagnostics = new BootDiagnostics();
+        $routes = new RouteRegistry();
+        $discovery = new AttributeDiscovery($classes, $modules, $routes);
 
-        /** @var array<string, array{attr: array{path: string}}> $meta */
-        $meta = (new \ReflectionMethod($discovery, 'collectPayloadMetadata'))->invoke($discovery, $diagnostics);
+        // The whole path into the registry (review, ssr#207 round 2), not only the metadata step.
+        (new \ReflectionMethod($discovery, 'discoverPayloadsAndRoutes'))->invoke($discovery, new BootDiagnostics());
 
         // The public one beside it is registered: a discovery that dropped everything would pass the omission alone.
-        self::assertSame([PublicFeedProbe::class], array_keys($meta));
-        self::assertSame('/probe/public-feed', $meta[PublicFeedProbe::class]['attr']['path']);
+        self::assertSame('/probe/public-feed', $routes->findByName('probe.public-feed')['path'] ?? null);
+        self::assertNull($routes->findByName('probe.protected-feed'));
+        self::assertSame(['/probe/public-feed'], array_values(array_map(static fn (array $r): string => $r['path'], $routes->getAll())));
     }
 
     #[Test]
@@ -110,7 +113,7 @@ class ProtectedFeedWithoutAuthorizationProbe
 {
 }
 
-#[AsPublicPayload(path: '/probe/public-feed', methods: ['GET'])]
+#[AsPublicPayload(path: '/probe/public-feed', methods: ['GET'], name: 'probe.public-feed')]
 class PublicFeedProbe
 {
 }

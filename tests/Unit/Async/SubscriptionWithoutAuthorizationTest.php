@@ -6,11 +6,14 @@ namespace Semitexa\Ssr\Tests\Unit\Async;
 
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
-use Semitexa\Core\Attribute\AbstractPayloadRoute;
+use Semitexa\Core\Attribute\AsPublicPayload;
 use Semitexa\Core\Attribute\WatchScopes;
 use Semitexa\Core\Discovery\AttributeDiscovery;
+use Semitexa\Core\Discovery\BootDiagnostics;
+use Semitexa\Core\Discovery\ClassDiscovery;
 use Semitexa\Core\Discovery\HandlerRegistry;
 use Semitexa\Core\Discovery\RouteRegistry;
+use Semitexa\Core\ModuleRegistry;
 use Semitexa\Ssr\Application\Service\Async\PipelineSubscriptionFactory;
 
 /**
@@ -18,22 +21,42 @@ use Semitexa\Ssr\Application\Service\Async\PipelineSubscriptionFactory;
  * authorizes. It builds a subscription only for a route the registry holds,
  * and the re-run pipeline authorizes each tick as HTTP does. With
  * semitexa/authorization absent, #[AsProtectedPayload] (its class) cannot
- * load, and discovery asks for route attributes by AbstractPayloadRoute, so
- * such a payload is never a route and the factory has nothing to subscribe.
+ * load, and discovery (AttributeDiscovery::collectPayloadMetadata()) asks
+ * for route attributes by AbstractPayloadRoute, so such a payload is never a route and the factory has nothing to subscribe.
  * Refused by not existing, never served as public.
  */
 final class SubscriptionWithoutAuthorizationTest extends TestCase
 {
+    /**
+     * Through discovery itself (review, ssr#207): the reflection query alone
+     * would still pass if discovery began reading the class by name.
+     */
     #[Test]
-    public function a_payload_whose_access_attribute_cannot_load_is_no_route(): void
+    public function discovery_registers_no_route_for_a_payload_whose_access_attribute_cannot_load(): void
     {
-        $class = new \ReflectionClass(ProtectedFeedWithoutAuthorizationProbe::class);
-        $names = array_map(static fn (\ReflectionAttribute $a): string => $a->getName(), $class->getAttributes());
+        $names = array_map(
+            static fn (\ReflectionAttribute $a): string => $a->getName(),
+            (new \ReflectionClass(ProtectedFeedWithoutAuthorizationProbe::class))->getAttributes(),
+        );
         self::assertContains('Semitexa\\NotInstalled\\Attribute\\AsProtectedPayload', $names, 'the attribute is there by name');
         self::assertFalse(class_exists('Semitexa\\NotInstalled\\Attribute\\AsProtectedPayload'));
 
-        // The query AttributeDiscovery::collectPayloadMetadata() makes.
-        self::assertSame([], $class->getAttributes(AbstractPayloadRoute::class, \ReflectionAttribute::IS_INSTANCEOF));
+        $classes = $this->createStub(ClassDiscovery::class);
+        $classes->method('findClassesWithAttributeInstanceof')->willReturn([
+            PublicFeedProbe::class,
+            ProtectedFeedWithoutAuthorizationProbe::class,
+        ]);
+        $modules = $this->createStub(ModuleRegistry::class);
+        $modules->method('isClassActive')->willReturn(true);
+        $discovery = new AttributeDiscovery($classes, $modules, $this->createStub(RouteRegistry::class));
+        $diagnostics = new BootDiagnostics();
+
+        /** @var array<string, array{attr: array{path: string}}> $meta */
+        $meta = (new \ReflectionMethod($discovery, 'collectPayloadMetadata'))->invoke($discovery, $diagnostics);
+
+        // The public one beside it is registered: a discovery that dropped everything would pass the omission alone.
+        self::assertSame([PublicFeedProbe::class], array_keys($meta));
+        self::assertSame('/probe/public-feed', $meta[PublicFeedProbe::class]['attr']['path']);
     }
 
     #[Test]
@@ -84,5 +107,10 @@ final class SubscriptionWithoutAuthorizationTest extends TestCase
 #[\Semitexa\NotInstalled\Attribute\AsProtectedPayload(path: '/probe/protected-feed', methods: ['GET'], name: 'probe.protected-feed')]
 #[WatchScopes('probe_rows')]
 class ProtectedFeedWithoutAuthorizationProbe
+{
+}
+
+#[AsPublicPayload(path: '/probe/public-feed', methods: ['GET'])]
+class PublicFeedProbe
 {
 }

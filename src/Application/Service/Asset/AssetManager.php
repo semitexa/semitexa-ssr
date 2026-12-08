@@ -30,7 +30,10 @@ final class AssetManager
     {
         $module = $module ?? self::detectCurrentModule();
 
-        $url = self::$publicPath . "/{$module}/" . ltrim($path, '/');
+        // A shadow host names no package (ShadowAssetPaths).
+        $url = ShadowAssetPaths::active()
+            ? ShadowAssetPaths::url($module, $path)
+            : self::$publicPath . "/{$module}/" . ltrim($path, '/');
         $version = self::getAssetFingerprint($module, $path);
 
         return $url . '?v=' . rawurlencode($version);

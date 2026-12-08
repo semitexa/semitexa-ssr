@@ -145,10 +145,15 @@ final readonly class AssetEntry
     }
 
     /**
-     * Resolve to a public URL via the /assets/{module}/{path} convention.
+     * Resolve to a public URL via the /assets/{module}/{path} convention, or
+     * on a shadow host the neutral /_/{id}/{path} ({@see ShadowAssetPaths}).
      */
     public function toUrl(): string
     {
+        if (ShadowAssetPaths::active()) {
+            return ShadowAssetPaths::url($this->module, $this->path);
+        }
+
         return '/assets/' . $this->module . '/' . $this->path;
     }
 

@@ -188,6 +188,21 @@ final class ModuleAssetResolver
     }
 
     /**
+     * The module names and aliases that have static files: what a URL may
+     * name in its {module} segment.
+     *
+     * @return list<string>
+     */
+    public function moduleNames(): array
+    {
+        if (!$this->initialized) {
+            $this->initialize();
+        }
+
+        return array_map('strval', array_keys($this->map));
+    }
+
+    /**
      * Resolve a module asset path to an absolute file path.
      *
      * Resolution order:

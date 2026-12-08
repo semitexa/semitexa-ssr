@@ -74,7 +74,9 @@ final class AssetBundler
         $urls = [];
 
         foreach ($groups as $name => $group) {
-            $identity = $name;
+            // A shadow host's bundle is another file: its url()s are rewritten
+            // to the neutral paths, so it never shares a memo with the other.
+            $identity = $name . (ShadowAssetPaths::active() ? "\0shadow" : '');
             foreach ($group as $entry) {
                 $identity .= "\0" . $entry->module . "\0" . $entry->path;
             }
@@ -232,6 +234,10 @@ final class AssetBundler
 
                 $resolved = self::normalise($base === '' ? $target : $base . '/' . $target);
 
+                if (ShadowAssetPaths::active()) {
+                    return 'url("' . ShadowAssetPaths::url($entry->module, $resolved) . '")';
+                }
+
                 return 'url("/assets/' . $entry->module . '/' . $resolved . '")';
             },
             $css,
@@ -260,7 +266,7 @@ final class AssetBundler
     {
         $minified = self::minify($css);
         $hash = substr(hash('sha256', $minified), 0, 12);
-        $memo = $name . ':' . $hash;
+        $memo = $name . ':' . $hash . (ShadowAssetPaths::active() ? ':shadow' : '');
 
         if (isset(self::$published[$memo])) {
             return self::$published[$memo];
@@ -278,7 +284,11 @@ final class AssetBundler
             return null;
         }
 
-        $url = self::URL_PREFIX . '/' . $name . '.' . $hash . '.css';
+        // Served from the same file either way; a shadow host links it by the
+        // neutral path of the 'ssr' module it is served under.
+        $url = ShadowAssetPaths::active()
+            ? ShadowAssetPaths::url('ssr', 'bundle/' . $name . '.' . $hash . '.css')
+            : self::URL_PREFIX . '/' . $name . '.' . $hash . '.css';
         self::$published[$memo] = $url;
 
         return $url;

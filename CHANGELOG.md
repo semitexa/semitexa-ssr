@@ -9,6 +9,7 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 
 ### Added
 - On a shadow host (semitexa/core `SHADOW_HOSTS`) a page links its modules' files at `/_/<id>/<path>` instead of `/assets/<module>/<path>`, so no URL names a package. The id is the first 10 hex of an HMAC of the module name under a key derived from `APP_SECRET`: stable across workers and restarts, and not guessable from a list of package names. `AssetManager::getUrl()`, `AssetEntry::toUrl()` and the stylesheet bundle (its file URL and the `url()`s inside it) all follow it; every other host is unchanged. `StaticAssetHandler::handleShadow()` serves those paths (GET and HEAD) and leaves anything else to the caller, whose answer there is the neutral 404; it serves no `.twig`, and the bundles have an id of their own that serves bundle files only. Needs semitexa/core 2026.12.08.0801. Without `APP_SECRET` (dev and test only) the key comes from `APP_NAME`, `APP_HOST` and `APP_PORT`, so the ids are guessable there; production requires `APP_SECRET`.
+- On a shadow host the request-limit meta tag is `<meta name="request-max">` instead of `<meta name="semitexa-request-max">`. semitexa/platform-ui's `ui-core.js` reads both from its next release on; an older one there skips its file-size check.
 
 ## 2026.12.08.0801 — 2026-12-08
 

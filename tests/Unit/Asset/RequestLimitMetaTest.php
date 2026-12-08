@@ -7,6 +7,8 @@ namespace Semitexa\Ssr\Tests\Unit\Asset;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Core\Environment;
+use Semitexa\Core\Server\ShadowHosts;
+use Semitexa\Core\Support\CoroutineLocal;
 use Semitexa\Ssr\Application\Service\Asset\AssetEntry;
 use Semitexa\Ssr\Application\Service\Asset\AssetRenderer;
 
@@ -55,6 +57,24 @@ final class RequestLimitMetaTest extends TestCase
         self::assertStringStartsWith('<meta name="semitexa-request-max" content="67108864">', $this->prelude([$this->module()]));
         self::assertSame(67_108_864, Environment::requestLimit());
     }
+
+    #[Test]
+    public function a_shadow_host_gets_the_limit_under_a_name_that_says_no_framework(): void
+    {
+        putenv('SWOOLE_PACKAGE_MAX_LENGTH');
+        $previous = CoroutineLocal::get(self::SHADOW_HOST_KEY);
+        ShadowHosts::enter('landing.test');
+        try {
+            $html = $this->prelude([$this->module()]);
+        } finally {
+            CoroutineLocal::set(self::SHADOW_HOST_KEY, $previous);
+        }
+
+        self::assertStringStartsWith('<meta name="request-max" content="33554432">', $html);
+    }
+
+    /** ShadowHosts' coroutine-local entry; only it is changed and put back. */
+    private const SHADOW_HOST_KEY = 'semitexa.shadow_host';
 
     #[Test]
     public function a_page_without_scripts_is_left_as_it_was(): void

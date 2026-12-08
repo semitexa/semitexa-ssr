@@ -285,7 +285,9 @@ final class AssetRenderer
      * What a page with module scripts needs before any of them: the largest
      * request the server takes, then the import map. Swoole refuses a bigger
      * request before any handler runs and the browser sees only a dropped
-     * connection, so ui-core says "too large" itself, before sending.
+     * connection, so ui-core says "too large" itself, before sending. On a
+     * shadow host the meta is `request-max`: no name there says which framework
+     * built the page (ui-core reads both).
      *
      * @param AssetEntry[] $entries
      */
@@ -293,9 +295,12 @@ final class AssetRenderer
     {
         $map = self::renderImportMap($entries);
 
-        return $map === ''
-            ? ''
-            : '<meta name="semitexa-request-max" content="' . Environment::requestLimit() . '">' . "\n" . $map;
+        if ($map === '') {
+            return '';
+        }
+        $name = ShadowAssetPaths::active() ? 'request-max' : 'semitexa-request-max';
+
+        return '<meta name="' . $name . '" content="' . Environment::requestLimit() . '">' . "\n" . $map;
     }
 
     /**

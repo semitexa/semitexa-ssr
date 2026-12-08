@@ -5,6 +5,15 @@ Changes to `semitexa/ssr` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
+## Unreleased
+
+### Fixed
+- The Redis queue of an SSE session is held to `SSE_SESSION_QUEUE_MAX` frames (256),
+  the cap of the worker-local queue; past it the oldest frames are dropped and a
+  warning is logged at most once a minute per session. Every push renewed the list's
+  two-hour TTL, so a tab that closed while a live grid kept broadcasting to it grew
+  its list for as long as the broadcasts went on (5000 pushes, 5000 frames).
+
 ## 2026.12.02.0258 — 2026-12-02
 
 ### Added

@@ -12,6 +12,9 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 - A shadow host renders a page's deferred slots and components in full, as for a crawler (whatever `SSR_CRAWLER_FULL_RENDER` says): no `data-ssr-*` placeholder, no deferred manifest and no `semitexa-twig.js`, which needed the `/__semitexa_kiss` stream a shadow host never opens.
 - On a shadow host the request-limit meta tag is `<meta name="request-max">` instead of `<meta name="semitexa-request-max">`. semitexa/platform-ui's `ui-core.js` reads both from its next release on; an older one there skips its file-size check.
 
+### Fixed
+- The public-page branch of the `ssr.transport` recipe (`ai:ask mechanisms --id=ssr.transport`) now shows how the page reaches `openFeedChannel`: an `import { openFeedChannel, onReady } from 'platform-ui/core'` in a page script, that script's `assets.json` entry as a page module (`"attributes": {"type": "module"}`), and the `asset_require()` that loads it. It said only "a small script with openFeedChannel(...)"; `openFeedChannel` is not a global, and a bare call in an inline `<script>` opened no feed.
+
 ## 2026.12.08.0801 — 2026-12-08
 
 ### Fixed

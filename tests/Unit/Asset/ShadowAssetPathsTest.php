@@ -34,6 +34,11 @@ final class ShadowAssetPathsTest extends TestCase
 
     private string|false $previousSecret = false;
 
+    private string|false $previousBundle = false;
+
+    /** @var array<string, mixed> the registries' instances before this test, put back after */
+    private array $previousRegistries = [];
+
     protected function setUp(): void
     {
         $this->originalCwd = getcwd() ?: sys_get_temp_dir();
@@ -46,12 +51,18 @@ final class ShadowAssetPathsTest extends TestCase
         file_put_contents($this->projectRoot . '/src/modules/site/Application/Static/fonts/f.woff2', 'font');
 
         $this->previousSecret = getenv('APP_SECRET');
+        $this->previousBundle = getenv('SEMITEXA_ASSET_BUNDLE');
         putenv('APP_SECRET=shadow-asset-test-secret-0123456789abcdef');
+
+        // Fresh registries of this test's own; the process's are put back
+        // after, with whatever declarations and theme chain they held.
+        foreach (self::registries() as $name => $property) {
+            $this->previousRegistries[$name] = $property->getValue();
+            $property->setValue(null, null);
+        }
 
         chdir($this->projectRoot);
         ProjectRoot::reset();
-        ModuleAssetRegistry::reset();
-        AssetCollector::resetBoot();
         AssetManager::reset();
         AssetBundler::reset();
         ShadowAssetPaths::reset();
@@ -66,11 +77,12 @@ final class ShadowAssetPathsTest extends TestCase
     {
         CoroutineLocal::resetCliStore();
         $this->previousSecret === false ? putenv('APP_SECRET') : putenv('APP_SECRET=' . $this->previousSecret);
-        putenv('SEMITEXA_ASSET_BUNDLE');
+        $this->previousBundle === false ? putenv('SEMITEXA_ASSET_BUNDLE') : putenv('SEMITEXA_ASSET_BUNDLE=' . $this->previousBundle);
+        foreach (self::registries() as $name => $property) {
+            $property->setValue(null, $this->previousRegistries[$name] ?? null);
+        }
         chdir($this->originalCwd);
         ProjectRoot::reset();
-        ModuleAssetRegistry::reset();
-        AssetCollector::resetBoot();
         AssetManager::reset();
         AssetBundler::reset();
         ShadowAssetPaths::reset();
@@ -198,6 +210,47 @@ final class ShadowAssetPathsTest extends TestCase
         putenv('APP_SECRET=another-secret-for-the-same-project-000000');
         self::assertNotSame($id, ShadowAssetPaths::id('site'), 'no secret, no guess');
         self::assertNull(ShadowAssetPaths::moduleFor($id));
+    }
+
+    #[Test]
+    public function a_rooted_module_url_in_a_shadow_bundle_is_neutral_too(): void
+    {
+        file_put_contents($this->projectRoot . '/src/modules/site/Application/Static/css/b.css', ".b{background:url(/assets/site/fonts/f.woff2?x=1)}\n");
+        $entries = [
+            new AssetEntry(key: 'site:css:a', module: 'site', type: 'css', path: 'css/a.css'),
+            new AssetEntry(key: 'site:css:b', module: 'site', type: 'css', path: 'css/b.css'),
+        ];
+
+        ShadowHosts::enter('landing.test');
+        $urls = AssetBundler::bundle($entries);
+        self::assertIsArray($urls);
+        $css = (string) file_get_contents($this->projectRoot . '/public/assets/ssr/bundle/' . basename($urls[0]));
+
+        self::assertStringContainsString('/_/' . ShadowAssetPaths::id('site') . '/fonts/f.woff2?x=1', $css);
+        self::assertStringNotContainsString('/assets/', $css);
+    }
+
+    #[Test]
+    public function a_link_to_a_template_under_another_name_is_not_served(): void
+    {
+        $static = $this->projectRoot . '/src/modules/site/Application/Static/css';
+        file_put_contents($static . '/slot.twig', '{{ x }}');
+        symlink($static . '/slot.twig', $static . '/slot.css');
+        self::assertStringEndsWith('.twig', (string) ModuleAssetRegistry::resolve('site', 'css/slot.css'), 'the link resolves to the template');
+
+        $response = self::spy();
+        $uri = '/_/' . ShadowAssetPaths::id('site') . '/css/slot.css';
+        self::assertFalse((new StaticAssetHandler(new ModuleRegistry()))->handleShadow(self::request('GET', $uri), $response));
+        self::assertNull($response->sentFile);
+    }
+
+    /** @return array<string, \ReflectionProperty> */
+    private static function registries(): array
+    {
+        return [
+            'resolver' => new \ReflectionProperty(ModuleAssetRegistry::class, 'resolver'),
+            'manifests' => new \ReflectionProperty(AssetCollector::class, 'manifests'),
+        ];
     }
 
     private static function request(string $method, string $uri): SwooleRequest

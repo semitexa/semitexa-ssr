@@ -228,6 +228,11 @@ final class AssetBundler
             '#url\(\s*(["\']?)([^"\')]+)\1\s*\)#i',
             static function (array $m) use ($base, $entry): string {
                 $target = trim($m[2]);
+                // A rooted module path names its package too: on a shadow
+                // host it takes the neutral path, or it is the neutral 404.
+                if (ShadowAssetPaths::active() && preg_match('#^/assets/([^/?\#]+)/([^?\#]+)(.*)$#', $target, $rooted) === 1) {
+                    return 'url("' . ShadowAssetPaths::url($rooted[1], $rooted[2]) . $rooted[3] . '")';
+                }
                 if ($target === '' || preg_match(self::ABSOLUTE_URL, $target) === 1) {
                     return $m[0];
                 }

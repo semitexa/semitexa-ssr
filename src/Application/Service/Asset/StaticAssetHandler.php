@@ -155,7 +155,9 @@ readonly class StaticAssetHandler
                 ? null
                 : ModuleAssetRegistry::resolve($module, $path);
         }
-        if ($filePath === null) {
+        // On the file it resolved to as well: a link inside the module may
+        // name a template by another extension.
+        if ($filePath === null || strtolower(pathinfo($filePath, PATHINFO_EXTENSION)) === 'twig') {
             return false;
         }
 

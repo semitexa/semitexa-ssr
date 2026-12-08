@@ -240,8 +240,10 @@ final class SseRedisSessionQueue implements SseSessionQueueInterface
                 static fn(int $at): bool => ($now - $at) < self::OVERFLOW_WARN_INTERVAL_SECONDS,
             );
             if (count(self::$overflowWarnedAt) >= self::OVERFLOW_WARNED_MAX) {
-                // All recent: forget them, at the cost of a second line for some.
-                self::$overflowWarnedAt = [];
+                // All recent. Forgetting them would let each log again at once,
+                // so a session not tracked stays quiet until a place frees: the
+                // 1024 lines this minute already say the consumers are behind.
+                return;
             }
         }
         self::$overflowWarnedAt[$sessionId] = $now;

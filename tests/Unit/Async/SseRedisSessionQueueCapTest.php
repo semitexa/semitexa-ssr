@@ -132,6 +132,25 @@ final class SseRedisSessionQueueCapTest extends TestCase
         self::assertStringContainsString('"session":"sess-2"', $this->warnings[1]);
     }
 
+    #[Test]
+    public function a_full_throttle_keeps_its_sessions_and_quiets_new_ones(): void
+    {
+        $recent = [];
+        for ($i = 0; $i < 1024; $i++) {
+            $recent["held-$i"] = time();
+        }
+        (new \ReflectionProperty(SseRedisSessionQueue::class, 'overflowWarnedAt'))->setValue(null, $recent);
+
+        $lists = [];
+        for ($i = 0; $i < 6; $i++) {
+            self::queueOver($lists)->tryPush('new-session', ['n' => $i]);
+            self::queueOver($lists)->tryPush('held-0', ['n' => $i]);
+        }
+
+        self::assertSame([], $this->warnings, 'neither the new session nor a tracked one logged');
+        self::assertCount(4, $lists[SseRedisSessionQueue::key('new-session')], 'the cap holds whether it logs or not');
+    }
+
     /** The overflow throttle is per worker, so per process here. */
     private static function forgetWarnings(): void
     {

@@ -357,9 +357,10 @@ final class SseSessionRegistry
      *
      * A cap, not a tuning knob to raise when it fires: it firing means a
      * consumer is not keeping up, and a larger number only delays the same
-     * outcome while holding more memory.
+     * outcome while holding more memory. The Redis queue of a session
+     * ({@see SseRedisSessionQueue}) is held to the same number.
      */
-    private static function queueCap(): int
+    public static function queueCap(): int
     {
         return max(1, SseEnv::int('SSE_SESSION_QUEUE_MAX', 256));
     }

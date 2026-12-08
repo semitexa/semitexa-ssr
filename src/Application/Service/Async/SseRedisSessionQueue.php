@@ -41,6 +41,14 @@ use Semitexa\Ssr\Domain\Contract\SseSessionQueueInterface;
  * to before the wake. Each worker reads that set once every few seconds
  * ({@see SsePendingSweep}) and wakes the sessions it holds, so a lost wake costs
  * one sweep interval and no stream has to ask on its own.
+ *
+ * Each list is **capped** at `SSE_SESSION_QUEUE_MAX` frames (256), the cap of
+ * the worker-local queue. Its TTL is renewed by every push, so a tab that
+ * closed while a live grid kept broadcasting to it grew its list for as long
+ * as the broadcasts went on. Past the cap the OLDEST frames go, as in the
+ * buffer of a session not connected here: nobody may be reading this list,
+ * and a client that comes back wants the latest state. The overflow is logged
+ * at most once a minute per session.
  */
 final class SseRedisSessionQueue implements SseSessionQueueInterface
 {
@@ -60,6 +68,15 @@ final class SseRedisSessionQueue implements SseSessionQueueInterface
     public const PENDING_BUCKET_SECONDS = 300;
 
     private const PENDING_KEY_PREFIX = 'semitexa_sse_pending:';
+
+    /** How often one session may report an overflow, as in {@see SseSessionRegistry}. */
+    private const OVERFLOW_WARN_INTERVAL_SECONDS = 60;
+
+    /** Sessions remembered for the overflow throttle before the stale ones are dropped. */
+    private const OVERFLOW_WARNED_MAX = 1024;
+
+    /** @var array<string, int> session id => when its overflow was last logged, in this worker */
+    private static array $overflowWarnedAt = [];
 
     public function __construct(
         private readonly SseRedisPool $pool,
@@ -145,11 +162,7 @@ final class SseRedisSessionQueue implements SseSessionQueueInterface
         try {
             $pool->withConnection(static function ($redis) use ($sessionId, $payload): void {
                 /** @var Client $redis */
-                $queueKey = self::key($sessionId);
-                $redis->rpush($queueKey, [$payload]);
-                $redis->expire($queueKey, self::TTL_SECONDS);
-                self::markPending($redis, $sessionId);
-                self::wake($redis, $sessionId);
+                self::append($redis, $sessionId, [$payload]);
             });
         } catch (\Throwable $e) {
             self::reportFailure('Redis SSE enqueue failed', $e, ['session_id' => $sessionId]);
@@ -186,6 +199,60 @@ final class SseRedisSessionQueue implements SseSessionQueueInterface
         }
 
         return true;
+    }
+
+    /**
+     * Append frames, hold the list to the cap, renew its TTL, mark the session
+     * pending and wake it. Trimmed after the push, so a list at the cap keeps
+     * the newest frames, these among them. A pop between the push and the
+     * trim takes the oldest frame, which the trim would have dropped anyway.
+     *
+     * @param list<string> $encoded
+     */
+    private static function append(Client $redis, string $sessionId, array $encoded): void
+    {
+        $queueKey = self::key($sessionId);
+        $depth = $redis->rpush($queueKey, $encoded);
+        $cap = SseSessionRegistry::queueCap();
+        if ($depth > $cap) {
+            $redis->ltrim($queueKey, -$cap, -1);
+            self::reportOverflow($sessionId, $depth, $cap);
+        }
+        $redis->expire($queueKey, self::TTL_SECONDS);
+        self::markPending($redis, $sessionId);
+        self::wake($redis, $sessionId);
+    }
+
+    /**
+     * Once a minute per session at the most: past the cap every push trims
+     * again, and a steady broadcaster would log once a frame.
+     */
+    private static function reportOverflow(string $sessionId, int $depth, int $cap): void
+    {
+        $sessionId = trim($sessionId);
+        $now = time();
+        if (($now - (self::$overflowWarnedAt[$sessionId] ?? 0)) < self::OVERFLOW_WARN_INTERVAL_SECONDS) {
+            return;
+        }
+        if (count(self::$overflowWarnedAt) >= self::OVERFLOW_WARNED_MAX) {
+            self::$overflowWarnedAt = array_filter(
+                self::$overflowWarnedAt,
+                static fn(int $at): bool => ($now - $at) < self::OVERFLOW_WARN_INTERVAL_SECONDS,
+            );
+            if (count(self::$overflowWarnedAt) >= self::OVERFLOW_WARNED_MAX) {
+                // All recent. Forgetting them would let each log again at once,
+                // so a session not tracked stays quiet until a place frees: the
+                // 1024 lines this minute already say the consumers are behind.
+                return;
+            }
+        }
+        self::$overflowWarnedAt[$sessionId] = $now;
+
+        StaticLoggerBridge::warning('sse', 'SSE Redis queue overflowed; the oldest frames were dropped', [
+            'session' => $sessionId,
+            'depth' => $depth,
+            'cap' => $cap,
+        ]);
     }
 
     /**
@@ -369,11 +436,7 @@ final class SseRedisSessionQueue implements SseSessionQueueInterface
         try {
             $pool->withConnection(static function ($redis) use ($sessionId, $encoded): void {
                 /** @var Client $redis */
-                $queueKey = self::key($sessionId);
-                $redis->rpush($queueKey, $encoded);
-                $redis->expire($queueKey, self::TTL_SECONDS);
-                self::markPending($redis, $sessionId);
-                self::wake($redis, $sessionId);
+                self::append($redis, $sessionId, $encoded);
             });
         } catch (\Throwable $e) {
             self::reportFailure($errorMessage, $e, $logContext + ['session_id' => $sessionId]);

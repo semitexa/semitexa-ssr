@@ -44,9 +44,25 @@ use Semitexa\Core\Attribute\TransportType;
         final class BoardFeedPayload implements SseFeedPayloadInterface { /* stream id and request accessors */ }
 
         // Its handler extends AbstractSseFeedHandler; buildResponse() returns ['data' => ['html' => $html]].
-        // The page calls {{ ui_page_sse_session_meta('live') }} and, after asset_body(), a small
-        // script with openFeedChannel({feed, dataEvent: 'ui.collection.data',
-        // errorEvent: 'ui.collection.error', onData}) that swaps the html in.
+        // The page template: {{ ui_page_sse_session_meta('live') }} in the head, the region
+        // <div id="board">...</div>, and {{ asset_require('Shop:js:board-live') }}.
+        // openFeedChannel is not a global: an inline <script> calling it does nothing. It is
+        // imported in a module script of the page, src/modules/Shop/src/Application/Static/js/board-live.js:
+        import { openFeedChannel, onReady } from 'platform-ui/core';
+        onReady(() => openFeedChannel({
+            feed: 'board.feed',                    // the payload's route name
+            dataEvent: 'ui.collection.data',
+            errorEvent: 'ui.collection.error',
+            onData: (frame) => { document.getElementById('board').innerHTML = frame.data.html; },
+            onError: () => {},                     // keep what is drawn
+        }));
+
+        // ...declared a page module in src/modules/Shop/src/Application/Static/assets.json:
+        // { "$schema": "semitexa://asset-manifest/v2", "module": "Shop",
+        //   "include": { "js": ["js/**/*.js"] },
+        //   "overrides": { "js/board-live.js": { "scope": "page", "position": "body",
+        //                                        "attributes": { "type": "module" } } } }
+        // Without "type": "module" the import line is a syntax error and the feed never opens.
         USAGE,
 )]
 #[Attribute(Attribute::TARGET_CLASS)]

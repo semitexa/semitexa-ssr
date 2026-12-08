@@ -55,6 +55,12 @@ class ModuleAssetRegistry
         self::resolver()->registerAlias($alias, $absolutePath);
     }
 
+    /** @return list<string> */
+    public static function moduleNames(): array
+    {
+        return self::resolver()->moduleNames();
+    }
+
     public static function resolve(string $module, string $path): ?string
     {
         return self::resolver()->resolve($module, $path);

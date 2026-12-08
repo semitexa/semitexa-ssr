@@ -106,6 +106,79 @@ readonly class StaticAssetHandler
             return true;
         }
 
+        $this->serveFile($request, $response, $filePath, $uri, $queryString);
+
+        return true;
+    }
+
+    /**
+     * A module's file at its neutral path on a shadow host, `/_/<id>/<path>`
+     * ({@see ShadowAssetPaths}). Anything it does not serve, an unknown id, a
+     * path that leaves the module, a file that is not there, is left to the
+     * caller, whose answer on a shadow host is the neutral 404: this one's
+     * own "Not Found" would be a page of its own.
+     */
+    public function handleShadow(SwooleRequest $request, SwooleResponse $response): bool
+    {
+        ModuleAssetRegistry::setModuleRegistry($this->moduleRegistry);
+
+        $server = is_array($request->server) ? $request->server : [];
+        $rawUri = is_string($server['request_uri'] ?? null) ? $server['request_uri'] : '';
+        $queryString = is_string($server['query_string'] ?? null)
+            ? $server['query_string']
+            : (str_contains($rawUri, '?') ? explode('?', $rawUri, 2)[1] : '');
+        $uri = str_contains($rawUri, '?') ? explode('?', $rawUri, 2)[0] : $rawUri;
+        if (!str_starts_with($uri, ShadowAssetPaths::PREFIX)) {
+            return false;
+        }
+        $method = is_string($server['request_method'] ?? null) ? strtoupper($server['request_method']) : 'GET';
+        if ($method !== 'GET' && $method !== 'HEAD') {
+            return false;
+        }
+
+        $rest = substr($uri, strlen(ShadowAssetPaths::PREFIX));
+        $slashPos = strpos($rest, '/');
+        if ($slashPos === false) {
+            return false;
+        }
+        $id = substr($rest, 0, $slashPos);
+        $path = substr($rest, $slashPos + 1);
+        if ($path === '' || str_contains($path, '..')) {
+            return false;
+        }
+        if (hash_equals(ShadowAssetPaths::id(ShadowAssetPaths::BUNDLES), $id)) {
+            $filePath = self::bundleFile($path);
+        } else {
+            $module = ShadowAssetPaths::moduleFor($id);
+            // A published template names the framework in what it is.
+            $filePath = $module === null || strtolower(pathinfo($path, PATHINFO_EXTENSION)) === 'twig'
+                ? null
+                : ModuleAssetRegistry::resolve($module, $path);
+        }
+        // On the file it resolved to as well: a link inside the module may
+        // name a template by another extension.
+        if ($filePath === null || strtolower(pathinfo($filePath, PATHINFO_EXTENSION)) === 'twig') {
+            return false;
+        }
+
+        $this->serveFile($request, $response, $filePath, $uri, $queryString);
+
+        return true;
+    }
+
+    /** A stylesheet bundle by its file name, nothing else in that directory. */
+    private static function bundleFile(string $name): ?string
+    {
+        if (preg_match('/^[a-z]+\.[0-9a-f]{12}\.css$/', $name) !== 1) {
+            return null;
+        }
+        $file = ProjectRoot::get() . '/' . AssetBundler::OUTPUT_DIR . '/' . $name;
+
+        return is_file($file) ? $file : null;
+    }
+
+    private function serveFile(SwooleRequest $request, SwooleResponse $response, string $filePath, string $uri, string $queryString): void
+    {
         $extension = strtolower(pathinfo($filePath, PATHINFO_EXTENSION));
         $contentType = self::CONTENT_TYPES[$extension] ?? 'application/octet-stream';
 
@@ -148,7 +221,7 @@ readonly class StaticAssetHandler
                 $response->header('Vary', 'Accept-Encoding');
             }
             $response->end();
-            return true;
+            return;
         }
 
         $response->status(200);
@@ -170,12 +243,10 @@ readonly class StaticAssetHandler
         if (self::isHead($request)) {
             $response->end();
 
-            return true;
+            return;
         }
 
         $response->sendfile($gzipped ?? $filePath);
-
-        return true;
     }
 
     private static function isHead(SwooleRequest $request): bool

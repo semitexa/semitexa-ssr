@@ -35,7 +35,7 @@ use Semitexa\Core\Support\ProjectRoot;
 final class AssetBundler
 {
     /** Relative to the project root; served at /assets/ssr/bundle/. */
-    private const OUTPUT_DIR = 'public/assets/ssr/bundle';
+    public const OUTPUT_DIR = 'public/assets/ssr/bundle';
 
     private const URL_PREFIX = '/assets/ssr/bundle';
 
@@ -74,7 +74,9 @@ final class AssetBundler
         $urls = [];
 
         foreach ($groups as $name => $group) {
-            $identity = $name;
+            // A shadow host's bundle is another file: its url()s are rewritten
+            // to the neutral paths, so it never shares a memo with the other.
+            $identity = $name . (ShadowAssetPaths::active() ? "\0shadow" : '');
             foreach ($group as $entry) {
                 $identity .= "\0" . $entry->module . "\0" . $entry->path;
             }
@@ -226,11 +228,20 @@ final class AssetBundler
             '#url\(\s*(["\']?)([^"\')]+)\1\s*\)#i',
             static function (array $m) use ($base, $entry): string {
                 $target = trim($m[2]);
+                // A rooted module path names its package too: on a shadow
+                // host it takes the neutral path, or it is the neutral 404.
+                if (ShadowAssetPaths::active() && preg_match('#^/assets/([^/?\#]+)/([^?\#]+)(.*)$#', $target, $rooted) === 1) {
+                    return 'url("' . ShadowAssetPaths::url($rooted[1], $rooted[2]) . $rooted[3] . '")';
+                }
                 if ($target === '' || preg_match(self::ABSOLUTE_URL, $target) === 1) {
                     return $m[0];
                 }
 
                 $resolved = self::normalise($base === '' ? $target : $base . '/' . $target);
+
+                if (ShadowAssetPaths::active()) {
+                    return 'url("' . ShadowAssetPaths::url($entry->module, $resolved) . '")';
+                }
 
                 return 'url("/assets/' . $entry->module . '/' . $resolved . '")';
             },
@@ -260,7 +271,7 @@ final class AssetBundler
     {
         $minified = self::minify($css);
         $hash = substr(hash('sha256', $minified), 0, 12);
-        $memo = $name . ':' . $hash;
+        $memo = $name . ':' . $hash . (ShadowAssetPaths::active() ? ':shadow' : '');
 
         if (isset(self::$published[$memo])) {
             return self::$published[$memo];
@@ -278,7 +289,11 @@ final class AssetBundler
             return null;
         }
 
-        $url = self::URL_PREFIX . '/' . $name . '.' . $hash . '.css';
+        // Served from the same file either way; a shadow host links it by the
+        // bundles' own neutral id (ShadowAssetPaths::BUNDLES).
+        $url = ShadowAssetPaths::active()
+            ? ShadowAssetPaths::url(ShadowAssetPaths::BUNDLES, $name . '.' . $hash . '.css')
+            : self::URL_PREFIX . '/' . $name . '.' . $hash . '.css';
         self::$published[$memo] = $url;
 
         return $url;

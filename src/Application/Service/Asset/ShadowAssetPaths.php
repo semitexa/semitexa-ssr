@@ -24,6 +24,14 @@ final class ShadowAssetPaths
 {
     public const PREFIX = '/_/';
 
+    /**
+     * The stylesheet bundles' own id, not the 'ssr' module's: a bundle URL
+     * would otherwise publish the id that opens ssr's runtime and templates
+     * (Fable on the slice's first draft). Only bundle files are served by it.
+     * The NUL keeps it from being any module's name.
+     */
+    public const BUNDLES = "\0bundles";
+
     private const ID_LENGTH = 10;
 
     /** @var array<string, string> module => id, under the key below */

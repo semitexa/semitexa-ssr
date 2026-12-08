@@ -141,12 +141,20 @@ readonly class StaticAssetHandler
         if ($slashPos === false) {
             return false;
         }
+        $id = substr($rest, 0, $slashPos);
         $path = substr($rest, $slashPos + 1);
-        $module = ShadowAssetPaths::moduleFor(substr($rest, 0, $slashPos));
-        if ($module === null || $path === '' || str_contains($path, '..')) {
+        if ($path === '' || str_contains($path, '..')) {
             return false;
         }
-        $filePath = ModuleAssetRegistry::resolve($module, $path);
+        if (hash_equals(ShadowAssetPaths::id(ShadowAssetPaths::BUNDLES), $id)) {
+            $filePath = self::bundleFile($path);
+        } else {
+            $module = ShadowAssetPaths::moduleFor($id);
+            // A published template names the framework in what it is.
+            $filePath = $module === null || strtolower(pathinfo($path, PATHINFO_EXTENSION)) === 'twig'
+                ? null
+                : ModuleAssetRegistry::resolve($module, $path);
+        }
         if ($filePath === null) {
             return false;
         }
@@ -154,6 +162,17 @@ readonly class StaticAssetHandler
         $this->serveFile($request, $response, $filePath, $uri, $queryString);
 
         return true;
+    }
+
+    /** A stylesheet bundle by its file name, nothing else in that directory. */
+    private static function bundleFile(string $name): ?string
+    {
+        if (preg_match('/^[a-z]+\.[0-9a-f]{12}\.css$/', $name) !== 1) {
+            return null;
+        }
+        $file = ProjectRoot::get() . '/' . AssetBundler::OUTPUT_DIR . '/' . $name;
+
+        return is_file($file) ? $file : null;
     }
 
     private function serveFile(SwooleRequest $request, SwooleResponse $response, string $filePath, string $uri, string $queryString): void

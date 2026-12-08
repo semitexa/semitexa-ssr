@@ -35,7 +35,7 @@ use Semitexa\Core\Support\ProjectRoot;
 final class AssetBundler
 {
     /** Relative to the project root; served at /assets/ssr/bundle/. */
-    private const OUTPUT_DIR = 'public/assets/ssr/bundle';
+    public const OUTPUT_DIR = 'public/assets/ssr/bundle';
 
     private const URL_PREFIX = '/assets/ssr/bundle';
 
@@ -285,9 +285,9 @@ final class AssetBundler
         }
 
         // Served from the same file either way; a shadow host links it by the
-        // neutral path of the 'ssr' module it is served under.
+        // bundles' own neutral id (ShadowAssetPaths::BUNDLES).
         $url = ShadowAssetPaths::active()
-            ? ShadowAssetPaths::url('ssr', 'bundle/' . $name . '.' . $hash . '.css')
+            ? ShadowAssetPaths::url(ShadowAssetPaths::BUNDLES, $name . '.' . $hash . '.css')
             : self::URL_PREFIX . '/' . $name . '.' . $hash . '.css';
         self::$published[$memo] = $url;
 

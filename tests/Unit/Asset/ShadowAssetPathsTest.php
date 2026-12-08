@@ -123,7 +123,17 @@ final class ShadowAssetPathsTest extends TestCase
         $shadow = AssetBundler::bundle($entries);
         self::assertIsArray($shadow);
         self::assertCount(1, $shadow);
-        self::assertStringStartsWith('/_/' . ShadowAssetPaths::id('ssr') . '/bundle/', $shadow[0], 'not the memo of the other host');
+        self::assertStringStartsWith('/_/' . ShadowAssetPaths::id(ShadowAssetPaths::BUNDLES) . '/', $shadow[0], 'not the memo of the other host');
+        self::assertStringNotContainsString(ShadowAssetPaths::id('ssr'), $shadow[0], "the bundle does not publish the id of ssr's runtime");
+
+        $handler = new StaticAssetHandler(new ModuleRegistry());
+        $served = self::spy();
+        self::assertTrue($handler->handleShadow(self::request('GET', $shadow[0]), $served));
+        self::assertSame(200, $served->statusCode);
+        $bundles = ShadowAssetPaths::id(ShadowAssetPaths::BUNDLES);
+        foreach (['/_/' . $bundles . '/../../../composer.json', '/_/' . $bundles . '/composer.json', '/_/' . $bundles . '/css/a.css'] as $uri) {
+            self::assertFalse($handler->handleShadow(self::request('GET', $uri), self::spy()), "$uri: the bundles' id serves bundle files only");
+        }
 
         $file = $this->projectRoot . '/public/assets/ssr/bundle/' . basename($shadow[0]);
         $css = (string) file_get_contents($file);
@@ -163,6 +173,19 @@ final class ShadowAssetPathsTest extends TestCase
             self::assertFalse($handler->handleShadow(self::request($method, $uri), $untouched), "$method $uri");
             self::assertNull($untouched->statusCode, "$method $uri wrote nothing");
         }
+    }
+
+    #[Test]
+    public function a_published_template_is_not_served_on_a_shadow_host(): void
+    {
+        file_put_contents($this->projectRoot . '/src/modules/site/Application/Static/css/slot.twig', '{{ x }}');
+        $handler = new StaticAssetHandler(new ModuleRegistry());
+        $uri = '/_/' . ShadowAssetPaths::id('site') . '/css/slot.twig';
+
+        $response = self::spy();
+        self::assertFalse($handler->handleShadow(self::request('GET', $uri), $response));
+        self::assertNull($response->statusCode);
+        self::assertNotNull(ModuleAssetRegistry::resolve('site', 'css/slot.twig'), 'another host would serve it: the refusal is the shadow one');
     }
 
     #[Test]

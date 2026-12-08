@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace Semitexa\Ssr\Application\Service\Http\Response;
 
+use Semitexa\Ssr\Application\Service\Isomorphic\FullRender;
 use Semitexa\Core\Attribute\AsResource;
 use Semitexa\Core\Http\Response\ResourceResponse;
 use Semitexa\Core\HttpResponse as CoreResponse;
-use Semitexa\Core\Server\SwooleBootstrap;
 use Semitexa\Ssr\Application\Service\UiEvent\UiSseSessionState;
 use Semitexa\Ssr\Configuration\IsomorphicConfig;
 use Semitexa\Ssr\Context\IsomorphicContextStore;
@@ -339,7 +339,7 @@ class HtmlResponse extends ResourceResponse
         }
 
         $config = IsomorphicConfig::fromEnvironment();
-        if (!$config->enabled || self::isCrawler($config)) {
+        if (!$config->enabled || FullRender::applies($config)) {
             return $context;
         }
 
@@ -770,38 +770,5 @@ class HtmlResponse extends ResourceResponse
         }
 
         return $sanitized;
-    }
-
-    private static function isCrawler(IsomorphicConfig $config): bool
-    {
-        if (!$config->crawlerFullRender) {
-            return false;
-        }
-
-        $ctx = SwooleBootstrap::getCurrentSwooleRequestResponse();
-        if ($ctx === null) {
-            return false;
-        }
-
-        $userAgent = $ctx[0]->header['user-agent'] ?? '';
-        $queryFull = $ctx[0]->get['_ssr_full'] ?? null;
-
-        if ($queryFull === '1') {
-            return true;
-        }
-
-        $crawlerPatterns = [
-            'Googlebot', 'Bingbot', 'Slurp', 'DuckDuckBot', 'Baiduspider',
-            'YandexBot', 'Sogou', 'facebot', 'ia_archiver', 'Twitterbot',
-            'LinkedInBot', 'WhatsApp', 'TelegramBot',
-        ];
-
-        foreach ($crawlerPatterns as $pattern) {
-            if (stripos($userAgent, $pattern) !== false) {
-                return true;
-            }
-        }
-
-        return false;
     }
 }

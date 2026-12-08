@@ -99,25 +99,77 @@ final class SseSessionQueueBackpressureTest extends TestCase
     }
 
     #[Test]
-    public function the_collapse_keeps_subscribe_controls_in_order_and_the_last_view_change(): void
+    public function the_collapse_keeps_each_subscriptions_net_effect_in_first_seen_order(): void
     {
         putenv('SSE_SESSION_QUEUE_MAX=4');
         $registry = new SseSessionRegistry();
-        $subscribe = SseControlFrame::subscribe('feed-2', '/leads/feed', 'GET', [], 'leads.feed', '', false);
-        $unsubscribe = SseControlFrame::unsubscribe('feed-1');
+        $subscribe = self::subscribe('feed-2');
 
         $registry->enqueue('s1', ['html' => 'a', 'streaming_id' => 'feed-1']);
         $registry->enqueue('s1', SseControlFrame::viewChange('feed-3', ['page' => 1]));
         $registry->enqueue('s1', $subscribe);
         $registry->enqueue('s1', SseControlFrame::viewChange('feed-3', ['page' => 2]));
-        $registry->enqueue('s1', $unsubscribe);
+        $registry->enqueue('s1', SseControlFrame::unsubscribe('feed-1'));
 
         self::assertSame([
-            $subscribe,
-            $unsubscribe,
-            SseControlFrame::rerun('feed-1', 'overflow'),
+            SseControlFrame::unsubscribe('feed-1'),
             SseControlFrame::viewChange('feed-3', ['page' => 2]),
+            $subscribe,
         ], $registry->queued('s1'));
+    }
+
+    #[Test]
+    public function a_view_queued_before_a_resubscribe_is_not_replayed_on_the_new_subscription(): void
+    {
+        putenv('SSE_SESSION_QUEUE_MAX=3');
+        $registry = new SseSessionRegistry();
+        $again = self::subscribe('feed-1');
+
+        $registry->enqueue('s1', SseControlFrame::viewChange('feed-1', ['page' => 2]));
+        $registry->enqueue('s1', SseControlFrame::unsubscribe('feed-1'));
+        $registry->enqueue('s1', $again);
+        $registry->enqueue('s1', ['html' => 'first frame', 'streaming_id' => 'feed-1']);
+
+        self::assertSame([SseControlFrame::unsubscribe('feed-1'), $again], $registry->queued('s1'));
+    }
+
+    #[Test]
+    public function a_view_queued_after_the_subscribe_is_kept_after_it(): void
+    {
+        putenv('SSE_SESSION_QUEUE_MAX=2');
+        $registry = new SseSessionRegistry();
+        $subscribe = self::subscribe('feed-1');
+
+        $registry->enqueue('s1', $subscribe);
+        $registry->enqueue('s1', SseControlFrame::viewChange('feed-1', ['page' => 2]));
+        $registry->enqueue('s1', ['html' => 'x', 'streaming_id' => 'feed-1']);
+
+        self::assertSame([$subscribe, SseControlFrame::viewChange('feed-1', ['page' => 2])], $registry->queued('s1'));
+    }
+
+    #[Test]
+    public function a_stalled_session_flooded_with_subscribes_stays_within_the_cap(): void
+    {
+        putenv('SSE_SESSION_QUEUE_MAX=4');
+        $registry = new SseSessionRegistry();
+
+        for ($i = 1; $i <= 40; $i++) {
+            $registry->enqueue('s1', self::subscribe("feed-{$i}"));
+            $depth = count($registry->queued('s1'));
+            self::assertGreaterThan(0, $depth, 'the subscribe is queued, not lost');
+            self::assertLessThanOrEqual(4, $depth, 'never past the cap');
+        }
+        self::assertCount(4, $registry->queued('s1'), 'the four newest subscriptions');
+
+        $ids = array_map(static fn (array $frame): mixed => $frame['streaming_id'] ?? null, $registry->queued('s1'));
+        self::assertContains('feed-40', $ids, 'the newest subscriptions are the ones kept');
+        self::assertNotContains('feed-1', $ids);
+    }
+
+    /** @return array<string, mixed> */
+    private static function subscribe(string $streamingId): array
+    {
+        return SseControlFrame::subscribe($streamingId, '/leads/feed', 'GET', [], 'leads.feed', '', false);
     }
 
     #[Test]

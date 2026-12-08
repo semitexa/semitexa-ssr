@@ -344,7 +344,7 @@ final class SseSessionRegistry
         // reached by applying the whole backlog anyway. It is the same collapse
         // RerunCoalescer already performs on signal storms, applied to the data
         // path.
-        $collapsed = SseOverflowCollapse::backlog($sessionId, $this->queues[$sessionId]);
+        $collapsed = SseOverflowCollapse::backlog($sessionId, $this->queues[$sessionId], self::queueCap());
         $this->queues[$sessionId] = $collapsed;
 
         StaticLoggerBridge::warning('sse', 'SSE queue overflowed; backlog collapsed to re-runs', [

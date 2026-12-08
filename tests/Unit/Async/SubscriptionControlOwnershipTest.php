@@ -392,6 +392,30 @@ final class SubscriptionControlOwnershipTest extends TestCase
     }
 
     #[Test]
+    public function an_overflowed_queue_drained_through_the_router_reruns_every_feed_of_the_session(): void
+    {
+        $this->router->attach(new SubscriptionRecord(self::GHOST, self::A, 'default', ['leads'], 'blob'), self::context(self::A));
+        $before = getenv('SSE_SESSION_QUEUE_MAX');
+        putenv('SSE_SESSION_QUEUE_MAX=3');
+        try {
+            $queue = new SseSessionRegistry();
+            for ($i = 0; $i < 4; $i++) {
+                $queue->enqueue(self::A, ['html' => "row {$i}", 'streaming_id' => self::SUB]);
+            }
+            $collapsed = $queue->queued(self::A);
+        } finally {
+            $before === false ? putenv('SSE_SESSION_QUEUE_MAX') : putenv('SSE_SESSION_QUEUE_MAX=' . $before);
+        }
+
+        foreach ($collapsed as $frame) {
+            $this->router->handle(self::A, self::A_SOCKET, $frame);
+        }
+
+        self::assertSame([[self::A, []], [self::A, []]], $this->reRuns(), 'one re-run per live subscription, the one no frame named included');
+        self::assertSame([self::A_SOCKET, self::A_SOCKET], array_column($this->written(), 0));
+    }
+
+    #[Test]
     public function the_owners_unsubscribe_detaches_both_tiers(): void
     {
         $this->router->handle(self::A, self::A_SOCKET, SseControlFrame::unsubscribe(self::SUB));

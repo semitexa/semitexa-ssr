@@ -13,6 +13,7 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 - On a shadow host the request-limit meta tag is `<meta name="request-max">` instead of `<meta name="semitexa-request-max">`. semitexa/platform-ui's `ui-core.js` reads both from its next release on; an older one there skips its file-size check.
 
 ### Fixed
+- When a session's queue overflows `SSE_SESSION_QUEUE_MAX`, the backlog now collapses to one re-run per live subscription of the session, each naming its `streaming_id`. It used to collapse to a single re-run naming none, which the control router drops, so a live grid behind a stalled tab never resynced. A dropped view change is kept (the last one per subscription) instead of a plain re-run, and subscribe and unsubscribe controls in the backlog are kept, in order.
 - The public-page branch of the `ssr.transport` recipe (`ai:ask mechanisms --id=ssr.transport`) now shows how the page reaches `openFeedChannel`: an `import { openFeedChannel, onReady } from 'platform-ui/core'` in a page script, that script's `assets.json` entry as a page module (`"attributes": {"type": "module"}`), and the `asset_require()` that loads it. It said only "a small script with openFeedChannel(...)"; `openFeedChannel` is not a global, and a bare call in an inline `<script>` opened no feed.
 
 ## 2026.12.08.0801 — 2026-12-08

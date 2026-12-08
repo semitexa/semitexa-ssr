@@ -36,6 +36,11 @@ final class ShadowAssetPathsTest extends TestCase
 
     private string|false $previousBundle = false;
 
+    /** ShadowHosts' coroutine-local entry; only it is cleared and put back. */
+    private const SHADOW_HOST_KEY = 'semitexa.shadow_host';
+
+    private mixed $previousShadowHost = null;
+
     /** @var array<string, mixed> the registries' instances before this test, put back after */
     private array $previousRegistries = [];
 
@@ -66,7 +71,8 @@ final class ShadowAssetPathsTest extends TestCase
         AssetManager::reset();
         AssetBundler::reset();
         ShadowAssetPaths::reset();
-        CoroutineLocal::resetCliStore();
+        $this->previousShadowHost = CoroutineLocal::get(self::SHADOW_HOST_KEY);
+        CoroutineLocal::set(self::SHADOW_HOST_KEY, null);
 
         $moduleRegistry = new ModuleRegistry();
         ModuleAssetRegistry::setModuleRegistry($moduleRegistry);
@@ -75,7 +81,7 @@ final class ShadowAssetPathsTest extends TestCase
 
     protected function tearDown(): void
     {
-        CoroutineLocal::resetCliStore();
+        CoroutineLocal::set(self::SHADOW_HOST_KEY, $this->previousShadowHost);
         $this->previousSecret === false ? putenv('APP_SECRET') : putenv('APP_SECRET=' . $this->previousSecret);
         $this->previousBundle === false ? putenv('SEMITEXA_ASSET_BUNDLE') : putenv('SEMITEXA_ASSET_BUNDLE=' . $this->previousBundle);
         foreach (self::registries() as $name => $property) {

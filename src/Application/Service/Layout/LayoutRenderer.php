@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Semitexa\Ssr\Application\Service\Layout;
 
+use Semitexa\Ssr\Application\Service\Isomorphic\FullRender;
 use Semitexa\Ssr\Configuration\IsomorphicConfig;
 use Semitexa\Core\Log\StaticLoggerBridge;
 use Semitexa\Ssr\Application\Service\Component\ComponentInstanceStore;
@@ -49,7 +50,7 @@ class LayoutRenderer
             // Isomorphic deferred rendering support
             $config = self::getConfig();
             $bindToken = '';
-            if ($config->enabled && !self::isCrawler()) {
+            if ($config->enabled && !FullRender::applies($config)) {
                 if (DeferredRequestRegistry::getTable() === null) {
                     DeferredRequestRegistry::initialize($config);
                 }
@@ -222,43 +223,6 @@ class LayoutRenderer
             self::$config = IsomorphicConfig::fromEnvironment();
         }
         return self::$config;
-    }
-
-    /**
-     * Detect crawler User-Agents for full synchronous rendering.
-     */
-    private static function isCrawler(): bool
-    {
-        $config = self::getConfig();
-        if (!$config->crawlerFullRender) {
-            return false;
-        }
-
-        $ctx = \Semitexa\Core\Server\SwooleBootstrap::getCurrentSwooleRequestResponse();
-        if ($ctx === null) {
-            return false;
-        }
-
-        $userAgent = $ctx[0]->header['user-agent'] ?? '';
-        $queryFull = $ctx[0]->get['_ssr_full'] ?? null;
-
-        if ($queryFull === '1') {
-            return true;
-        }
-
-        $crawlerPatterns = [
-            'Googlebot', 'Bingbot', 'Slurp', 'DuckDuckBot', 'Baiduspider',
-            'YandexBot', 'Sogou', 'facebot', 'ia_archiver', 'Twitterbot',
-            'LinkedInBot', 'WhatsApp', 'TelegramBot',
-        ];
-
-        foreach ($crawlerPatterns as $pattern) {
-            if (stripos($userAgent, $pattern) !== false) {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     public static function resetConfig(): void

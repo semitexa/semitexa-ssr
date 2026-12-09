@@ -17,6 +17,7 @@ use Semitexa\Ssr\Application\Service\Asset\AssetManager;
 use Semitexa\Ssr\Application\Service\Asset\AssetRenderer;
 use Semitexa\Ssr\Application\Service\Asset\ModuleAssetRegistry;
 use Semitexa\Ssr\Application\Service\Asset\ShadowAssetPaths;
+use Semitexa\Ssr\Application\Service\Asset\ShadowMarkup;
 use Semitexa\Ssr\Application\Service\Asset\StaticAssetHandler;
 use Swoole\Http\Request as SwooleRequest;
 use Swoole\Http\Response as SwooleResponse;
@@ -159,6 +160,77 @@ final class ShadowAssetPathsTest extends TestCase
         self::assertStringNotContainsString('/assets/', $css);
     }
 
+    /**
+     * The page's data-ui-* names are renamed on a shadow host (ShadowMarkup), so
+     * a stylesheet served at a neutral path is too, bundled or not: dev links
+     * platform-ui's components.css on its own (tk-shadow-ssr-plain-render).
+     */
+    #[Test]
+    public function a_shadow_stylesheet_selects_by_the_renamed_attributes(): void
+    {
+        file_put_contents($this->projectRoot . '/src/modules/site/Application/Static/css/c.css', '[data-ui-component="button"]{color:red}' . "\n");
+        $handler = new StaticAssetHandler(new ModuleRegistry());
+        $uri = '/_/' . ShadowAssetPaths::id('site') . '/css/c.css';
+
+        $served = self::spy();
+        self::assertTrue($handler->handleShadow(self::request('GET', $uri), $served));
+        self::assertSame(200, $served->statusCode);
+        self::assertIsString($served->sentFile);
+        $css = (string) file_get_contents($served->sentFile);
+        self::assertStringContainsString('[data-' . ShadowMarkup::token() . '-component="button"]', $css, 'the page and its styles carry the same names');
+        self::assertStringNotContainsString('data-ui-', $css);
+        self::assertSame('"' . hash('sha256', $css) . '"', $served->headersSet['ETag'] ?? null, 'the ETag names the bytes served');
+
+        $plain = self::spy();
+        self::assertTrue($handler->handleShadow(self::request('GET', '/_/' . ShadowAssetPaths::id('site') . '/css/b.css'), $plain));
+        self::assertSame($this->projectRoot . '/src/modules/site/Application/Static/css/b.css', $plain->sentFile, 'nothing to rename: the file itself');
+    }
+
+    /**
+     * A deploy that keeps a stylesheet's size and mtime and changes its bytes
+     * is served the new bytes: the worker's memo is keyed by content, as the
+     * gzip twin is (CodeRabbit, ssr#215).
+     */
+    #[Test]
+    public function a_shadow_stylesheet_changed_in_place_is_served_anew(): void
+    {
+        $file = $this->projectRoot . '/src/modules/site/Application/Static/css/e.css';
+        $uri = '/_/' . ShadowAssetPaths::id('site') . '/css/e.css';
+        $handler = new StaticAssetHandler(new ModuleRegistry());
+        file_put_contents($file, '[data-ui-x]{color:red}');
+        touch($file, 1_700_000_000);
+        $first = self::spy();
+        self::assertTrue($handler->handleShadow(self::request('GET', $uri), $first));
+
+        file_put_contents($file, '[data-ui-x]{color:tan}');
+        touch($file, 1_700_000_000);
+        clearstatcache();
+        $second = self::spy();
+        self::assertTrue($handler->handleShadow(self::request('GET', $uri), $second));
+
+        self::assertIsString($second->sentFile);
+        self::assertSame('[data-' . ShadowMarkup::token() . '-x]{color:tan}', file_get_contents($second->sentFile));
+        self::assertNotSame($first->headersSet['ETag'] ?? null, $second->headersSet['ETag'] ?? null);
+    }
+
+    /** No cache to write to: the renamed bytes from memory, never the original (Fable on ssr#215). */
+    #[Test]
+    public function a_shadow_stylesheet_that_cannot_be_cached_is_still_served_renamed(): void
+    {
+        file_put_contents($this->projectRoot . '/src/modules/site/Application/Static/css/d.css', '[data-ui-part="label"]{gap:2px}' . "\n");
+        @mkdir($this->projectRoot . '/var/cache/assets', 0777, true);
+        file_put_contents($this->projectRoot . '/var/cache/assets/shadow', 'a file where the directory should be');
+        $handler = new StaticAssetHandler(new ModuleRegistry());
+
+        $served = self::spy();
+        self::assertTrue($handler->handleShadow(self::request('GET', '/_/' . ShadowAssetPaths::id('site') . '/css/d.css'), $served));
+
+        self::assertSame(200, $served->statusCode);
+        self::assertNull($served->sentFile, 'not the original file');
+        self::assertSame('[data-' . ShadowMarkup::token() . '-part="label"]{gap:2px}' . "\n", $served->body);
+        self::assertSame('"' . hash('sha256', (string) $served->body) . '"', $served->headersSet['ETag'] ?? null);
+    }
+
     #[Test]
     public function a_neutral_path_is_served_and_nothing_else_is(): void
     {
@@ -269,7 +341,7 @@ final class ShadowAssetPathsTest extends TestCase
     }
 
     /**
-     * @return SwooleResponse&object{headersSet: array<string, mixed>, statusCode: ?int, sentFile: ?string}
+     * @return SwooleResponse&object{headersSet: array<string, mixed>, statusCode: ?int, sentFile: ?string, body: ?string}
      */
     private static function spy(): SwooleResponse
     {
@@ -293,8 +365,12 @@ final class ShadowAssetPathsTest extends TestCase
                 return true;
             }
 
+            public ?string $body = null;
+
             public function end($content = null): bool
             {
+                $this->body = is_string($content) ? $content : null;
+
                 return true;
             }
 

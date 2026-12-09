@@ -109,7 +109,7 @@ final class ShadowMarkup
 
         return preg_replace_callback(
             '~"(?:[^"\\\\]++|\\\\.)*+"|\'(?:[^\'\\\\]++|\\\\.)*+\'|' . self::CSS_COMMENT
-                . '|\burl\(\s*+[^\s"\')][^)]*+\)'
+                . '|\burl\(\s*+(?:[^\s"\')\\\\]|\\\\.)(?:[^)\\\\]++|\\\\.)*+\)'
                 . '|(\[(?:\s++|' . self::CSS_COMMENT . ')*+|\battr\((?:\s++|' . self::CSS_COMMENT . ')*+)data-(?:ui|ssr)-(?=[a-z])~is',
             static fn (array $m): string => ($m[1] ?? '') === '' ? $m[0] : $m[1] . $prefix,
             $css,

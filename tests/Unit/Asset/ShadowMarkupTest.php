@@ -142,6 +142,11 @@ final class ShadowMarkupTest extends TestCase
             '.x{background:url(/icons/[data-ui-x].svg)}' . $prefix . 'a]' . '[/* c */ ' . substr($prefix, 1) . 'b]{}',
             ShadowMarkup::css('.x{background:url(/icons/[data-ui-x].svg)}[data-ui-a][/* c */ data-ui-b]{}'),
         );
+        // An escaped parenthesis does not end the url().
+        self::assertSame(
+            '.y{background:url(/icons/foo\)[data-ui-x].svg)}' . $prefix . 'c]{}',
+            ShadowMarkup::css('.y{background:url(/icons/foo\)[data-ui-x].svg)}[data-ui-c]{}'),
+        );
     }
 
     /** A lazy match over a long body ran into pcre.backtrack_limit and left the whole page unrenamed (CodeRabbit, ssr#215). */

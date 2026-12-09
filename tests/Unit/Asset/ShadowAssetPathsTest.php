@@ -17,6 +17,7 @@ use Semitexa\Ssr\Application\Service\Asset\AssetManager;
 use Semitexa\Ssr\Application\Service\Asset\AssetRenderer;
 use Semitexa\Ssr\Application\Service\Asset\ModuleAssetRegistry;
 use Semitexa\Ssr\Application\Service\Asset\ShadowAssetPaths;
+use Semitexa\Ssr\Application\Service\Asset\ShadowMarkup;
 use Semitexa\Ssr\Application\Service\Asset\StaticAssetHandler;
 use Swoole\Http\Request as SwooleRequest;
 use Swoole\Http\Response as SwooleResponse;
@@ -157,6 +158,24 @@ final class ShadowAssetPathsTest extends TestCase
         $css = (string) file_get_contents($file);
         self::assertStringContainsString('/_/' . ShadowAssetPaths::id('site') . '/fonts/f.woff2', $css);
         self::assertStringNotContainsString('/assets/', $css);
+    }
+
+    #[Test]
+    public function a_shadow_page_bundles_even_one_stylesheet_with_its_selectors_renamed(): void
+    {
+        file_put_contents($this->projectRoot . '/src/modules/site/Application/Static/css/c.css', '[data-ui-component="button"]{color:red}' . "\n");
+        $entries = [new AssetEntry(key: 'site:css:c', module: 'site', type: 'css', path: 'css/c.css')];
+
+        $normal = AssetBundler::bundle($entries);
+        self::assertNull($normal, 'another host links one stylesheet as it is');
+
+        ShadowHosts::enter('landing.test');
+        $shadow = AssetBundler::bundle($entries);
+        self::assertIsArray($shadow);
+        self::assertCount(1, $shadow);
+        $css = (string) file_get_contents($this->projectRoot . '/public/assets/ssr/bundle/' . basename($shadow[0]));
+        self::assertStringContainsString('[data-' . ShadowMarkup::token() . '-component="button"]', $css, 'the page and its styles carry the same names');
+        self::assertStringNotContainsString('data-ui-', $css);
     }
 
     #[Test]

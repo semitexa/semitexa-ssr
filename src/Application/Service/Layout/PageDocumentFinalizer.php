@@ -6,6 +6,8 @@ namespace Semitexa\Ssr\Application\Service\Layout;
 
 use Semitexa\Ssr\Application\Service\Asset\AssetCollectorStore;
 use Semitexa\Ssr\Application\Service\Asset\AssetRenderer;
+use Semitexa\Ssr\Application\Service\Asset\ShadowAssetPaths;
+use Semitexa\Ssr\Application\Service\Asset\ShadowMarkup;
 use Semitexa\Ssr\Application\Service\Http\RenderSpan;
 use Semitexa\Ssr\Application\Service\Seo\SiteHead\SiteHeadStore;
 
@@ -25,6 +27,9 @@ final class PageDocumentFinalizer
         $html = RenderSpan::around('ssr.document.css', static fn (): string => AssetRenderer::finalizeDynamicCss($html, AssetCollectorStore::get()));
         $html = RenderSpan::around('ssr.document.head', static fn (): string => SiteHeadStore::inject($html));
 
-        return RenderSpan::around('ssr.document.body_end', static fn (): string => PageBodyEndStore::inject($html));
+        $html = RenderSpan::around('ssr.document.body_end', static fn (): string => PageBodyEndStore::inject($html));
+
+        // Last, so what the steps above injected is covered too.
+        return ShadowAssetPaths::active() ? ShadowMarkup::html($html) : $html;
     }
 }

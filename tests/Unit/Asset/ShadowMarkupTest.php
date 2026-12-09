@@ -137,6 +137,25 @@ final class ShadowMarkupTest extends TestCase
             $prefix . 'label="[data-ui-x]"]{content:\'[data-ssr-y]\'}/* [data-ui-z] */',
             ShadowMarkup::css('[data-ui-label="[data-ui-x]"]{content:\'[data-ssr-y]\'}/* [data-ui-z] */'),
         );
+        // An unquoted url() keeps its file; a comment before a name is no shield.
+        self::assertSame(
+            '.x{background:url(/icons/[data-ui-x].svg)}' . $prefix . 'a]' . '[/* c */ ' . substr($prefix, 1) . 'b]{}',
+            ShadowMarkup::css('.x{background:url(/icons/[data-ui-x].svg)}[data-ui-a][/* c */ data-ui-b]{}'),
+        );
+    }
+
+    /** A lazy match over a long body ran into pcre.backtrack_limit and left the whole page unrenamed (CodeRabbit, ssr#215). */
+    #[Test]
+    public function a_long_script_comment_and_stylesheet_are_read_to_their_end(): void
+    {
+        $p = 'data-' . ShadowMarkup::token() . '-';
+        $long = str_repeat('a', 1_100_000);
+
+        self::assertSame(
+            '<script>' . $long . '</script><!--' . $long . '--><div ' . $p . 'after="1">',
+            ShadowMarkup::html('<script>' . $long . '</script><!--' . $long . '--><div data-ui-after="1">'),
+        );
+        self::assertSame('/*' . $long . '*/[' . $p . 'x]{}', ShadowMarkup::css('/*' . $long . '*/[data-ui-x]{}'));
     }
 
     #[Test]

@@ -186,6 +186,33 @@ final class ShadowAssetPathsTest extends TestCase
         self::assertSame($this->projectRoot . '/src/modules/site/Application/Static/css/b.css', $plain->sentFile, 'nothing to rename: the file itself');
     }
 
+    /**
+     * A deploy that keeps a stylesheet's size and mtime and changes its bytes
+     * is served the new bytes: the worker's memo is keyed by content, as the
+     * gzip twin is (CodeRabbit, ssr#215).
+     */
+    #[Test]
+    public function a_shadow_stylesheet_changed_in_place_is_served_anew(): void
+    {
+        $file = $this->projectRoot . '/src/modules/site/Application/Static/css/e.css';
+        $uri = '/_/' . ShadowAssetPaths::id('site') . '/css/e.css';
+        $handler = new StaticAssetHandler(new ModuleRegistry());
+        file_put_contents($file, '[data-ui-x]{color:red}');
+        touch($file, 1_700_000_000);
+        $first = self::spy();
+        self::assertTrue($handler->handleShadow(self::request('GET', $uri), $first));
+
+        file_put_contents($file, '[data-ui-x]{color:tan}');
+        touch($file, 1_700_000_000);
+        clearstatcache();
+        $second = self::spy();
+        self::assertTrue($handler->handleShadow(self::request('GET', $uri), $second));
+
+        self::assertIsString($second->sentFile);
+        self::assertSame('[data-' . ShadowMarkup::token() . '-x]{color:tan}', file_get_contents($second->sentFile));
+        self::assertNotSame($first->headersSet['ETag'] ?? null, $second->headersSet['ETag'] ?? null);
+    }
+
     /** No cache to write to: the renamed bytes from memory, never the original (Fable on ssr#215). */
     #[Test]
     public function a_shadow_stylesheet_that_cannot_be_cached_is_still_served_renamed(): void

@@ -46,6 +46,12 @@ final class ShadowMarkup
     private const TAG = '<[a-zA-Z]' . self::ATTRS . '>';
 
     /**
+     * A CSS comment, read without backtracking: a lazy `.*?` over a long
+     * body ran into pcre.backtrack_limit (CodeRabbit, ssr#215).
+     */
+    private const CSS_COMMENT = '/\*(?:[^*]++|\*(?!/))*+\*/';
+
+    /**
      * `data-ui-` and `data-ssr-` attribute names inside the page's tags.
      * Values and the text between tags are left alone: an article about
      * data-ui- stays as written, and so do a comment and a textarea's and a
@@ -57,8 +63,12 @@ final class ShadowMarkup
         $out = preg_replace_callback(
             // The raw-text elements' opening tags read values as TAG does, an
             // unquoted `title=it's` included (CodeRabbit, ssr#215).
-            '~<!--.*?-->|<(script|textarea)\b(' . self::ATTRS . ')>(.*?)(</\1\s*+>)'
-                . '|<style\b(' . self::ATTRS . ')>(.*?)(</style\s*+>)'
+            // Comments and raw-text bodies are read possessively, up to their
+            // end: a lazy `.*?` over a script of a megabyte ran into
+            // pcre.backtrack_limit and left the whole page unrenamed.
+            '~<!--(?:[^-]++|-(?!->))*+-->'
+                . '|<(script|textarea)\b(' . self::ATTRS . ')>((?:[^<]++|<(?!/\1\s*+>))*+)(</\1\s*+>)'
+                . '|<style\b(' . self::ATTRS . ')>((?:[^<]++|<(?!/style\s*+>))*+)(</style\s*+>)'
                 . '|' . self::TAG . '~is',
             static function (array $m): string {
                 if (str_starts_with($m[0], '<!--')) {
@@ -87,16 +97,20 @@ final class ShadowMarkup
     }
 
     /**
-     * The same names in a stylesheet's attribute selectors and attr() calls.
-     * Strings and comments are kept, as the markup's values are: a selector
-     * `[title="[data-ui-x]"]` must still match the value the page carries.
+     * The same names in a stylesheet's attribute selectors and attr() calls,
+     * a CSS comment between the bracket and the name included. Strings,
+     * comments and unquoted url() values are kept, as the markup's values
+     * are: a selector `[title="[data-ui-x]"]` must still match the value the
+     * page carries, and `url(/i/[data-ui-x].svg)` must still name its file.
      */
     public static function css(string $css): string
     {
         $prefix = 'data-' . self::token() . '-';
 
         return preg_replace_callback(
-            '~"(?:[^"\\\\]++|\\\\.)*+"|\'(?:[^\'\\\\]++|\\\\.)*+\'|/\*.*?\*/|(\[\s*+|\battr\(\s*+)data-(?:ui|ssr)-(?=[a-z])~is',
+            '~"(?:[^"\\\\]++|\\\\.)*+"|\'(?:[^\'\\\\]++|\\\\.)*+\'|' . self::CSS_COMMENT
+                . '|\burl\(\s*+[^\s"\')][^)]*+\)'
+                . '|(\[(?:\s++|' . self::CSS_COMMENT . ')*+|\battr\((?:\s++|' . self::CSS_COMMENT . ')*+)data-(?:ui|ssr)-(?=[a-z])~is',
             static fn (array $m): string => ($m[1] ?? '') === '' ? $m[0] : $m[1] . $prefix,
             $css,
         ) ?? $css;

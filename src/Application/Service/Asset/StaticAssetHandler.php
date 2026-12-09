@@ -183,8 +183,10 @@ readonly class StaticAssetHandler
      * `[data-ssr-*]` selectors renamed as the page's attributes are
      * (ShadowMarkup), or the styles would not match. The renamed copy is cached
      * by its content's hash, so the ETag and the gzip twin follow the bytes
-     * served, and remembered per worker by the source's mtime and size, so a
-     * request (a 304 too) does not read and rewrite it again. A file with
+     * served, and remembered per worker by the source's own content hash, so a
+     * request (a 304 too) does not rewrite it again. Not by mtime and size: a
+     * deploy that keeps both and changes the bytes would serve the old copy
+     * (the gzip twin's contract, gzippedTwin()). A file with
      * nothing to rename is served as it is. When no copy can be written, the
      * renamed bytes come back to be served from memory.
      *
@@ -192,21 +194,20 @@ readonly class StaticAssetHandler
      */
     private static function shadowStylesheet(string $filePath): string|array
     {
-        /** @var array<string, string> $served "<file>|<mtime>|<size>" => the file to serve, per worker */
+        /** @var array<string, string> $served "<file>|<content hash>" => the file to serve, per worker */
         static $served = [];
-        $stat = @stat($filePath);
-        $memo = $stat === false ? null : $filePath . '|' . $stat['mtime'] . '|' . $stat['size'];
-        if ($memo !== null && isset($served[$memo]) && is_file($served[$memo])) {
-            return $served[$memo];
-        }
-
         $source = @file_get_contents($filePath);
         if ($source === false) {
             return $filePath;
         }
+        $memo = $filePath . '|' . hash('xxh128', $source);
+        if (isset($served[$memo]) && is_file($served[$memo])) {
+            return $served[$memo];
+        }
+
         $renamed = ShadowMarkup::css($source);
         if ($renamed === $source) {
-            return $memo === null ? $filePath : $served[$memo] = $filePath;
+            return $served[$memo] = $filePath;
         }
 
         $cacheDir = ProjectRoot::get() . '/var/cache/assets/shadow';
@@ -225,7 +226,7 @@ readonly class StaticAssetHandler
             }
         }
 
-        return $memo === null ? $copy : $served[$memo] = $copy;
+        return $served[$memo] = $copy;
     }
 
     /** A renamed stylesheet that could not be cached, sent from memory. */

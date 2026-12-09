@@ -163,8 +163,8 @@ final class SseSessionQueueBackpressureTest extends TestCase
         self::assertCount(4, $registry->queued('s1'), 'the four newest subscriptions');
 
         $ids = array_map(static fn (array $frame): mixed => $frame['streaming_id'] ?? null, $registry->queued('s1'));
-        self::assertContains('feed-40', $ids, 'the newest subscriptions are the ones kept');
-        self::assertNotContains('feed-1', $ids);
+        // verify:accept-test-change one exact-list assertion replaces assertContains + assertNotContains, and is stricter (CodeRabbit, ssr#214)
+        self::assertSame(['feed-37', 'feed-38', 'feed-39', 'feed-40'], $ids, 'the newest subscriptions are the ones kept, in order');
     }
 
     /** @return array<string, mixed> */

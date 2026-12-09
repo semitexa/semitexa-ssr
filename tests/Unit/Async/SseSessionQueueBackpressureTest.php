@@ -113,6 +113,7 @@ final class SseSessionQueueBackpressureTest extends TestCase
 
         self::assertSame([
             SseControlFrame::unsubscribe('feed-1'),
+            SseControlFrame::rerun('feed-3', 'overflow'),
             SseControlFrame::viewChange('feed-3', ['page' => 2]),
             $subscribe,
         ], $registry->queued('s1'));

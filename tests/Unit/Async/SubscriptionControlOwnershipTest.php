@@ -416,6 +416,29 @@ final class SubscriptionControlOwnershipTest extends TestCase
     }
 
     #[Test]
+    public function an_overflow_that_kept_a_view_for_another_feed_still_resyncs_the_subscription(): void
+    {
+        $before = getenv('SSE_SESSION_QUEUE_MAX');
+        putenv('SSE_SESSION_QUEUE_MAX=2');
+        try {
+            $queue = new SseSessionRegistry();
+            $queue->enqueue(self::A, ['html' => 'row 1', 'streaming_id' => self::SUB]);
+            $queue->enqueue(self::A, ['html' => 'row 2', 'streaming_id' => self::SUB]);
+            $queue->enqueue(self::A, SseControlFrame::viewChange(self::SUB, [SseControlFrame::VIEW_FEED => 'other.feed', 'page' => 5]));
+            $collapsed = $queue->queued(self::A);
+        } finally {
+            $before === false ? putenv('SSE_SESSION_QUEUE_MAX') : putenv('SSE_SESSION_QUEUE_MAX=' . $before);
+        }
+
+        foreach ($collapsed as $frame) {
+            $this->router->handle(self::A, self::A_SOCKET, $frame);
+        }
+
+        self::assertSame([[self::A, []]], $this->reRuns(), 'the view is refused, and the re-run before it resyncs the dropped rows');
+        self::assertSame([self::A_SOCKET], array_column($this->written(), 0));
+    }
+
+    #[Test]
     public function the_owners_unsubscribe_detaches_both_tiers(): void
     {
         $this->router->handle(self::A, self::A_SOCKET, SseControlFrame::unsubscribe(self::SUB));

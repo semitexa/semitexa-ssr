@@ -24,8 +24,8 @@ final class SseOverflowCollapse
      *  - it was subscribed in the backlog: an unsubscribe if one came first, the
      *    last subscribe, and a view change only if one came after it (a view
      *    queued before a re-subscribe belongs to the subscription it replaced);
-     *  - otherwise: its last view change, or a re-run naming its
-     *    `streaming_id` ({@see SseControlRouter} drops a re-run naming none).
+     *  - otherwise: a re-run naming its `streaming_id` ({@see SseControlRouter}
+     *    drops a re-run naming none), then its last view change if it had one.
      * Frames that name no subscription are gone, as before.
      *
      * The result is held to $cap frames, so a stalled session that keeps
@@ -77,7 +77,12 @@ final class SseOverflowCollapse
             return [SseControlFrame::unsubscribe($streamingId)];
         }
         if ($entry['subscribe'] === null) {
-            return [$entry['after'] ?? SseControlFrame::rerun($streamingId, 'overflow')];
+            // The re-run first: the router refuses a view stamped for another
+            // feed without re-running anything, and the dropped data still
+            // needs one.
+            $rerun = SseControlFrame::rerun($streamingId, 'overflow');
+
+            return $entry['after'] === null ? [$rerun] : [$rerun, $entry['after']];
         }
         $frames = $entry['unsubscribed'] ? [SseControlFrame::unsubscribe($streamingId)] : [];
         $frames[] = $entry['subscribe'];

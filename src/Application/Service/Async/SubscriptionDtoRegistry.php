@@ -61,6 +61,24 @@ final class SubscriptionDtoRegistry
         unset(self::$entries[$streamingId]);
     }
 
+    /**
+     * The streaming ids this worker holds for one session, in subscribe order.
+     * A scan: read only when a session's queue overflows, never per frame.
+     *
+     * @return list<string>
+     */
+    public static function streamingIdsOf(string $sessionId): array
+    {
+        $ids = [];
+        foreach (self::$entries as $streamingId => $context) {
+            if ($context->getSessionId() === $sessionId) {
+                $ids[] = (string) $streamingId;
+            }
+        }
+
+        return $ids;
+    }
+
     public static function count(): int
     {
         return count(self::$entries);

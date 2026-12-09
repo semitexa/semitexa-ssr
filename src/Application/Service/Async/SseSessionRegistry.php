@@ -22,8 +22,9 @@ use Semitexa\Core\Log\StaticLoggerBridge;
  *
  * Both frame maps are BOUNDED, because both are worker-local PHP arrays holding
  * rendered HTML. `SSE_SESSION_QUEUE_MAX` (256) caps a session with a socket: on
- * overflow the backlog is replaced by one rerun control, so the client re-queries
- * instead of receiving a stream with a hole in it. `SSE_SESSION_BUFFER_MAX` (64)
+ * overflow the backlog is replaced by one rerun control per live subscription
+ * of the session ({@see SseOverflowCollapse}), so each feed re-queries instead
+ * of receiving a stream with a hole in it. `SSE_SESSION_BUFFER_MAX` (64)
  * caps a session with no socket here yet, keeping the NEWEST frames — there is no
  * stream to resync on, and a late connector wants current state.
  * `SSE_BUFFERED_SESSIONS_MAX` (512) caps how many SESSIONS may hold a buffer at
@@ -337,18 +338,20 @@ final class SseSessionRegistry
         // tab, a stalled socket, a laptop that slept — grows worker memory with
         // nothing to stop it until the socket closes.
         //
-        // The backlog is replaced by ONE rerun control rather than trimmed.
-        // Dropping the oldest frames would leave the client a stream with a hole
-        // in it and no way to know; a rerun tells it to re-query, which is the
-        // state it would have reached by applying the whole backlog anyway. It
-        // is the same collapse RerunCoalescer already performs on signal storms,
-        // applied to the data path.
-        $this->queues[$sessionId] = [[SseControlFrame::KEY => SseControlFrame::RERUN]];
+        // The backlog is replaced by re-runs rather than trimmed. Dropping the
+        // oldest frames would leave the client a stream with a hole in it and no
+        // way to know; a re-run re-queries, which is the state it would have
+        // reached by applying the whole backlog anyway. It is the same collapse
+        // RerunCoalescer already performs on signal storms, applied to the data
+        // path.
+        $collapsed = SseOverflowCollapse::backlog($sessionId, $this->queues[$sessionId], self::queueCap());
+        $this->queues[$sessionId] = $collapsed;
 
-        StaticLoggerBridge::warning('sse', 'SSE queue overflowed; backlog collapsed to a re-run', [
+        StaticLoggerBridge::warning('sse', 'SSE queue overflowed; backlog collapsed to re-runs', [
             'session' => $sessionId,
             'depth' => $depth,
             'cap' => self::queueCap(),
+            'kept' => count($collapsed),
         ]);
     }
 

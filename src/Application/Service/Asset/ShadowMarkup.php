@@ -46,18 +46,20 @@ final class ShadowMarkup
     /**
      * `data-ui-` and `data-ssr-` attribute names inside the page's tags.
      * Values and the text between tags are left alone: an article about
-     * data-ui- stays as written, and so do a textarea's and a script's
-     * contents (only their own tags are renamed). A `<style>` block's
+     * data-ui- stays as written, and so do a comment and a textarea's and a
+     * script's contents (only their own tags are renamed). A `<style>` block's
      * selectors are renamed as a stylesheet's are.
      */
     public static function html(string $html): string
     {
         $out = preg_replace_callback(
-            '~<(script|textarea)\b((?:[^>"\']++|"[^"]*+"|\'[^\']*+\')*+)>(.*?)(</\1\s*+>)'
+            '~<!--.*?-->|<(script|textarea)\b((?:[^>"\']++|"[^"]*+"|\'[^\']*+\')*+)>(.*?)(</\1\s*+>)'
                 . '|<style\b((?:[^>"\']++|"[^"]*+"|\'[^\']*+\')*+)>(.*?)(</style\s*+>)'
                 . '|' . self::TAG . '~is',
             static function (array $m): string {
-                if ($m[1] !== null) {
+                if (str_starts_with($m[0], '<!--')) {
+                    $tag = $m[0];
+                } elseif ($m[1] !== null) {
                     $tag = '<' . $m[1] . self::names($m[2] ?? '') . '>' . ($m[3] ?? '') . ($m[4] ?? '');
                 } elseif ($m[7] !== null) {
                     $tag = '<style' . self::names($m[5] ?? '') . '>' . self::css($m[6] ?? '') . $m[7];
@@ -80,12 +82,20 @@ final class ShadowMarkup
         return $out ?? $html;
     }
 
-    /** The same names in a stylesheet's attribute selectors and attr() calls. */
+    /**
+     * The same names in a stylesheet's attribute selectors and attr() calls.
+     * Strings and comments are kept, as the markup's values are: a selector
+     * `[title="[data-ui-x]"]` must still match the value the page carries.
+     */
     public static function css(string $css): string
     {
         $prefix = 'data-' . self::token() . '-';
 
-        return preg_replace('/(\[\s*+|\battr\(\s*+)data-(?:ui|ssr)-(?=[a-z])/i', '$1' . $prefix, $css) ?? $css;
+        return preg_replace_callback(
+            '~"(?:[^"\\\\]++|\\\\.)*+"|\'(?:[^\'\\\\]++|\\\\.)*+\'|/\*.*?\*/|(\[\s*+|\battr\(\s*+)data-(?:ui|ssr)-(?=[a-z])~is',
+            static fn (array $m): string => ($m[1] ?? '') === '' ? $m[0] : $m[1] . $prefix,
+            $css,
+        ) ?? $css;
     }
 
     /** One tag's attribute names; values, quoted or not, kept as they are. */

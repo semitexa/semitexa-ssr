@@ -50,7 +50,9 @@ final class ShadowMarkupTest extends TestCase
         self::assertSame($token, ShadowMarkup::token());
 
         putenv('APP_SECRET=another-app-secret-0123456789abcdef0123');
-        self::assertNotSame($token, ShadowMarkup::token(), 'two apps do not share a marker');
+        $other = ShadowMarkup::token();
+        self::assertMatchesRegularExpression('/^k[0-9a-f]{5}$/', $other);
+        self::assertNotSame($token, $other, 'two apps do not share a marker');
     }
 
     #[Test]
@@ -99,6 +101,11 @@ final class ShadowMarkupTest extends TestCase
             ShadowMarkup::html('<script data-ui-island="x">t=`<div data-ui-c="1">`</script><textarea>data-ui-x <b data-ui-y></textarea>'),
         );
         self::assertSame(
+            '<!-- <div data-ui-old="1"> --><div ' . $p . 'new="1">',
+            ShadowMarkup::html('<!-- <div data-ui-old="1"> --><div data-ui-new="1">'),
+            'a comment is kept as written',
+        );
+        self::assertSame(
             '<style media="all">[' . $p . 'component="card"]{color:red}</style><div ' . $p . 'component="card"></div>',
             ShadowMarkup::html('<style media="all">[data-ui-component="card"]{color:red}</style><div data-ui-component="card"></div>'),
         );
@@ -114,6 +121,11 @@ final class ShadowMarkupTest extends TestCase
             ShadowMarkup::css('[data-ui-component="button"]{color:red}[ data-ui-primitive~="stack"] [data-ssr-part]{gap:1px}.data-ui-x{}'),
         );
         self::assertSame('a::after{content:attr(data-' . ShadowMarkup::token() . '-label)}', ShadowMarkup::css('a::after{content:attr(data-ui-label)}'));
+        // Strings and comments are kept, as the markup's values are (CodeRabbit, ssr#215).
+        self::assertSame(
+            $prefix . 'label="[data-ui-x]"]{content:\'[data-ssr-y]\'}/* [data-ui-z] */',
+            ShadowMarkup::css('[data-ui-label="[data-ui-x]"]{content:\'[data-ssr-y]\'}/* [data-ui-z] */'),
+        );
     }
 
     #[Test]

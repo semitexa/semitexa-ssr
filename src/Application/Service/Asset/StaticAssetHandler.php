@@ -162,7 +162,16 @@ readonly class StaticAssetHandler
         }
 
         if (strtolower(pathinfo($filePath, PATHINFO_EXTENSION)) === 'css') {
-            $filePath = self::shadowStylesheet($filePath);
+            $renamed = self::shadowStylesheet($filePath);
+            if (!is_string($renamed)) {
+                // No cache to write it to: the renamed bytes from memory, never
+                // the original, whose selectors name the framework and no
+                // longer match the page (Fable on ssr#215).
+                self::serveBytes($request, $response, $renamed['bytes'], $uri, $queryString);
+
+                return true;
+            }
+            $filePath = $renamed;
         }
         $this->serveFile($request, $response, $filePath, $uri, $queryString);
 
@@ -174,40 +183,82 @@ readonly class StaticAssetHandler
      * `[data-ssr-*]` selectors renamed as the page's attributes are
      * (ShadowMarkup), or the styles would not match. The renamed copy is cached
      * by its content's hash, so the ETag and the gzip twin follow the bytes
-     * served. A file with nothing to rename, or one that cannot be read or
-     * cached, is served as it is.
+     * served, and remembered per worker by the source's mtime and size, so a
+     * request (a 304 too) does not read and rewrite it again. A file with
+     * nothing to rename is served as it is. When no copy can be written, the
+     * renamed bytes come back to be served from memory.
+     *
+     * @return string|array{bytes: string}
      */
-    private static function shadowStylesheet(string $filePath): string
+    private static function shadowStylesheet(string $filePath): string|array
     {
+        /** @var array<string, string> $served "<file>|<mtime>|<size>" => the file to serve, per worker */
+        static $served = [];
+        $stat = @stat($filePath);
+        $memo = $stat === false ? null : $filePath . '|' . $stat['mtime'] . '|' . $stat['size'];
+        if ($memo !== null && isset($served[$memo]) && is_file($served[$memo])) {
+            return $served[$memo];
+        }
+
         $source = @file_get_contents($filePath);
         if ($source === false) {
             return $filePath;
         }
         $renamed = ShadowMarkup::css($source);
         if ($renamed === $source) {
-            return $filePath;
+            return $memo === null ? $filePath : $served[$memo] = $filePath;
         }
 
         $cacheDir = ProjectRoot::get() . '/var/cache/assets/shadow';
         $copy = $cacheDir . '/' . substr(hash('sha256', $renamed), 0, 32) . '.css';
-        if (is_file($copy)) {
-            return $copy;
-        }
-        if (!is_dir($cacheDir) && !@mkdir($cacheDir, 0775, true) && !is_dir($cacheDir)) {
-            self::reportUncacheable($cacheDir, 'the directory could not be created');
+        if (!is_file($copy)) {
+            // Written aside and renamed: a reader never sees half a file.
+            $partial = $copy . '.' . bin2hex(random_bytes(4)) . '.tmp';
+            $written = (is_dir($cacheDir) || @mkdir($cacheDir, 0775, true) || is_dir($cacheDir))
+                && @file_put_contents($partial, $renamed) !== false
+                && @rename($partial, $copy);
+            if (!$written) {
+                @unlink($partial);
+                self::reportShadowUncacheable($cacheDir);
 
-            return $filePath;
-        }
-        // Written aside and renamed: a reader never sees half a file.
-        $partial = $copy . '.' . bin2hex(random_bytes(4)) . '.tmp';
-        if (@file_put_contents($partial, $renamed) === false || !@rename($partial, $copy)) {
-            @unlink($partial);
-            self::reportUncacheable($cacheDir, 'the renamed stylesheet could not be written');
-
-            return $filePath;
+                return ['bytes' => $renamed];
+            }
         }
 
-        return $copy;
+        return $memo === null ? $copy : $served[$memo] = $copy;
+    }
+
+    /** A renamed stylesheet that could not be cached, sent from memory. */
+    private static function serveBytes(SwooleRequest $request, SwooleResponse $response, string $css, string $uri, string $queryString): void
+    {
+        $etag = '"' . hash('sha256', $css) . '"';
+        $response->header('Cache-Control', self::cacheControlForUri($queryString === '' ? $uri : $uri . '?' . $queryString));
+        $response->header('ETag', $etag);
+        if (self::ifNoneMatchMatches(self::requestHeader($request, 'if-none-match'), $etag)) {
+            $response->status(304);
+            $response->end();
+
+            return;
+        }
+        $response->status(200);
+        $response->header('Content-Type', self::CONTENT_TYPES['css']);
+        self::end($request, $response, $css);
+    }
+
+    private static function reportShadowUncacheable(string $cacheDir): void
+    {
+        /** @var array<string, true> $reported */
+        static $reported = [];
+        if (isset($reported[$cacheDir])) {
+            return;
+        }
+        $reported[$cacheDir] = true;
+
+        StaticLoggerBridge::warning('ssr', 'Shadow stylesheets are renamed on every request: their cache cannot be written', [
+            'cache_dir' => $cacheDir,
+            'cost' => 'Each stylesheet request on a shadow host reads and rewrites the file, and it goes out uncompressed.',
+            'fix' => 'Make the directory writable by the user the workers run as.',
+        ]);
     }
 
     /** A stylesheet bundle by its file name, nothing else in that directory. */

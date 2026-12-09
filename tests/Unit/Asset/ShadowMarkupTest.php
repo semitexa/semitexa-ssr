@@ -70,15 +70,50 @@ final class ShadowMarkupTest extends TestCase
         self::assertSame('<p data-other="data-ui-x">no</p>', ShadowMarkup::html('<p data-other="data-ui-x">no</p>'), 'a value is not a name');
     }
 
+    /** Fable's inputs on ssr#215, each one a tag the first pattern cut short or missed. */
+    #[Test]
+    public function every_name_in_a_tag_is_renamed_whatever_its_values_hold(): void
+    {
+        $p = 'data-' . ShadowMarkup::token() . '-';
+        $cases = [
+            '<input value=">" data-ui-field="q">' => '<input value=">" ' . $p . 'field="q">',
+            '<div title="a > b" data-ui-component="card">' => '<div title="a > b" ' . $p . 'component="card">',
+            '<button onclick="xs.map(x => x.id)" data-ui-command="go">' => '<button onclick="xs.map(x => x.id)" ' . $p . 'command="go">',
+            '<div class="a"data-ui-x="1">' => '<div class="a"' . $p . 'x="1">',
+            '<div DATA-UI-X="1">' => '<div ' . $p . 'X="1">',
+            "<p title=it's data-ui-a='1' data-ui-b='2'>" => "<p title=it's " . $p . "a='1' " . $p . "b='2'>",
+            '<br data-ssr-slot/>' => '<br ' . $p . 'slot/>',
+        ];
+        foreach ($cases as $in => $out) {
+            self::assertSame($out, ShadowMarkup::html($in), $in);
+        }
+    }
+
+    #[Test]
+    public function a_scripts_and_a_textareas_contents_are_kept_and_a_style_block_is_renamed(): void
+    {
+        $p = 'data-' . ShadowMarkup::token() . '-';
+
+        self::assertSame(
+            '<script ' . $p . 'island="x">t=`<div data-ui-c="1">`</script><textarea>data-ui-x <b data-ui-y></textarea>',
+            ShadowMarkup::html('<script data-ui-island="x">t=`<div data-ui-c="1">`</script><textarea>data-ui-x <b data-ui-y></textarea>'),
+        );
+        self::assertSame(
+            '<style media="all">[' . $p . 'component="card"]{color:red}</style><div ' . $p . 'component="card"></div>',
+            ShadowMarkup::html('<style media="all">[data-ui-component="card"]{color:red}</style><div data-ui-component="card"></div>'),
+        );
+    }
+
     #[Test]
     public function stylesheet_selectors_get_the_same_names(): void
     {
         $prefix = '[data-' . ShadowMarkup::token() . '-';
 
         self::assertSame(
-            $prefix . 'component="button"]{color:red}' . $prefix . 'primitive~="stack"] ' . $prefix . 'part]{gap:1px}.data-ui-x{}',
+            $prefix . 'component="button"]{color:red}[ ' . substr($prefix, 1) . 'primitive~="stack"] ' . $prefix . 'part]{gap:1px}.data-ui-x{}',
             ShadowMarkup::css('[data-ui-component="button"]{color:red}[ data-ui-primitive~="stack"] [data-ssr-part]{gap:1px}.data-ui-x{}'),
         );
+        self::assertSame('a::after{content:attr(data-' . ShadowMarkup::token() . '-label)}', ShadowMarkup::css('a::after{content:attr(data-ui-label)}'));
     }
 
     #[Test]

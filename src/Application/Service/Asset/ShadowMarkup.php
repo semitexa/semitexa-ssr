@@ -38,30 +38,66 @@ final class ShadowMarkup
     }
 
     /**
-     * `data-ui-` and `data-ssr-` attribute names inside the page's tags. Text
-     * between tags and quoted values are left alone: an article about
-     * data-ui- stays as written.
+     * A tag: a name, then text, quoted values and unquoted ones (`=it's`),
+     * so a `>` inside a quoted value does not end it (Fable on ssr#215).
+     */
+    private const TAG = '<[a-zA-Z](?:[^>"\'=]++|=\s*+(?:"[^"]*+"|\'[^\']*+\'|[^\s>]*+)|["\'])*+>';
+
+    /**
+     * `data-ui-` and `data-ssr-` attribute names inside the page's tags.
+     * Values and the text between tags are left alone: an article about
+     * data-ui- stays as written, and so do a textarea's and a script's
+     * contents (only their own tags are renamed). A `<style>` block's
+     * selectors are renamed as a stylesheet's are.
      */
     public static function html(string $html): string
     {
-        $prefix = 'data-' . self::token() . '-';
+        $out = preg_replace_callback(
+            '~<(script|textarea)\b((?:[^>"\']++|"[^"]*+"|\'[^\']*+\')*+)>(.*?)(</\1\s*+>)'
+                . '|<style\b((?:[^>"\']++|"[^"]*+"|\'[^\']*+\')*+)>(.*?)(</style\s*+>)'
+                . '|' . self::TAG . '~is',
+            static function (array $m): string {
+                if ($m[1] !== null) {
+                    $tag = '<' . $m[1] . self::names($m[2] ?? '') . '>' . ($m[3] ?? '') . ($m[4] ?? '');
+                } elseif ($m[7] !== null) {
+                    $tag = '<style' . self::names($m[5] ?? '') . '>' . self::css($m[6] ?? '') . $m[7];
+                } else {
+                    $tag = self::names($m[0]);
+                }
 
-        return (string) preg_replace_callback(
-            '/<[a-zA-Z][^>]*>/',
-            // A quoted value is matched whole and kept: only names are renamed.
-            static fn (array $tag): string => (string) preg_replace_callback(
-                '/"[^"]*"|\'[^\']*\'|(?<=\s)data-(?:ui|ssr)-(?=[a-z])/',
-                static fn (array $part): string => $part[0][0] === '"' || $part[0][0] === "'" ? $part[0] : $prefix,
-                $tag[0],
-            ),
+                // Never "" or "0": every match starts with "<" and a name.
+                assert($tag !== '' && $tag !== '0');
+
+                return $tag;
+            },
             $html,
+            -1,
+            $count,
+            PREG_UNMATCHED_AS_NULL,
         );
+
+        // A PCRE failure (backtrack limit) leaves the page as it was, never empty.
+        return $out ?? $html;
     }
 
-    /** The same names in a stylesheet's attribute selectors. */
+    /** The same names in a stylesheet's attribute selectors and attr() calls. */
     public static function css(string $css): string
     {
-        return (string) preg_replace('/\[\s*data-(?:ui|ssr)-(?=[a-z])/', '[data-' . self::token() . '-', $css);
+        $prefix = 'data-' . self::token() . '-';
+
+        return preg_replace('/(\[\s*+|\battr\(\s*+)data-(?:ui|ssr)-(?=[a-z])/i', '$1' . $prefix, $css) ?? $css;
+    }
+
+    /** One tag's attribute names; values, quoted or not, kept as they are. */
+    private static function names(string $tag): string
+    {
+        $prefix = 'data-' . self::token() . '-';
+
+        return preg_replace_callback(
+            '/=\s*+(?:"[^"]*+"|\'[^\']*+\'|[^\s>]*+)|(?<=[\s"\'\/])data-(?:ui|ssr)-(?=[a-z])/i',
+            static fn (array $part): string => $part[0][0] === '=' ? $part[0] : $prefix,
+            $tag,
+        ) ?? $tag;
     }
 
     /** For tests that change APP_SECRET between cases. */

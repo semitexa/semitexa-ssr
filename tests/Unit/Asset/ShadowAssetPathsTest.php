@@ -186,6 +186,24 @@ final class ShadowAssetPathsTest extends TestCase
         self::assertSame($this->projectRoot . '/src/modules/site/Application/Static/css/b.css', $plain->sentFile, 'nothing to rename: the file itself');
     }
 
+    /** No cache to write to: the renamed bytes from memory, never the original (Fable on ssr#215). */
+    #[Test]
+    public function a_shadow_stylesheet_that_cannot_be_cached_is_still_served_renamed(): void
+    {
+        file_put_contents($this->projectRoot . '/src/modules/site/Application/Static/css/d.css', '[data-ui-part="label"]{gap:2px}' . "\n");
+        @mkdir($this->projectRoot . '/var/cache/assets', 0777, true);
+        file_put_contents($this->projectRoot . '/var/cache/assets/shadow', 'a file where the directory should be');
+        $handler = new StaticAssetHandler(new ModuleRegistry());
+
+        $served = self::spy();
+        self::assertTrue($handler->handleShadow(self::request('GET', '/_/' . ShadowAssetPaths::id('site') . '/css/d.css'), $served));
+
+        self::assertSame(200, $served->statusCode);
+        self::assertNull($served->sentFile, 'not the original file');
+        self::assertSame('[data-' . ShadowMarkup::token() . '-part="label"]{gap:2px}' . "\n", $served->body);
+        self::assertSame('"' . hash('sha256', (string) $served->body) . '"', $served->headersSet['ETag'] ?? null);
+    }
+
     #[Test]
     public function a_neutral_path_is_served_and_nothing_else_is(): void
     {
@@ -296,7 +314,7 @@ final class ShadowAssetPathsTest extends TestCase
     }
 
     /**
-     * @return SwooleResponse&object{headersSet: array<string, mixed>, statusCode: ?int, sentFile: ?string}
+     * @return SwooleResponse&object{headersSet: array<string, mixed>, statusCode: ?int, sentFile: ?string, body: ?string}
      */
     private static function spy(): SwooleResponse
     {
@@ -320,8 +338,12 @@ final class ShadowAssetPathsTest extends TestCase
                 return true;
             }
 
+            public ?string $body = null;
+
             public function end($content = null): bool
             {
+                $this->body = is_string($content) ? $content : null;
+
                 return true;
             }
 

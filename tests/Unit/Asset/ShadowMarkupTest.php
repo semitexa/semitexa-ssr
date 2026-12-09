@@ -105,6 +105,17 @@ final class ShadowMarkupTest extends TestCase
             ShadowMarkup::html('<!-- <div data-ui-old="1"> --><div data-ui-new="1">'),
             'a comment is kept as written',
         );
+        // An unquoted value with an apostrophe in the raw-text element's own tag.
+        self::assertSame(
+            "<script title=it's " . $p . 'island="x">t=`<b data-ui-example="1">`</script>'
+                . "<textarea title=it's>data-ui-x <b data-ui-y></textarea>"
+                . "<style title=it's>[" . $p . 'part]{}</style>',
+            ShadowMarkup::html(
+                "<script title=it's data-ui-island=\"x\">t=`<b data-ui-example=\"1\">`</script>"
+                . "<textarea title=it's>data-ui-x <b data-ui-y></textarea>"
+                . "<style title=it's>[data-ui-part]{}</style>",
+            ),
+        );
         self::assertSame(
             '<style media="all">[' . $p . 'component="card"]{color:red}</style><div ' . $p . 'component="card"></div>',
             ShadowMarkup::html('<style media="all">[data-ui-component="card"]{color:red}</style><div data-ui-component="card"></div>'),

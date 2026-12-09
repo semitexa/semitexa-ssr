@@ -41,7 +41,9 @@ final class ShadowMarkup
      * A tag: a name, then text, quoted values and unquoted ones (`=it's`),
      * so a `>` inside a quoted value does not end it (Fable on ssr#215).
      */
-    private const TAG = '<[a-zA-Z](?:[^>"\'=]++|=\s*+(?:"[^"]*+"|\'[^\']*+\'|[^\s>]*+)|["\'])*+>';
+    private const ATTRS = '(?:[^>"\'=]++|=\s*+(?:"[^"]*+"|\'[^\']*+\'|[^\s>]*+)|["\'])*+';
+
+    private const TAG = '<[a-zA-Z]' . self::ATTRS . '>';
 
     /**
      * `data-ui-` and `data-ssr-` attribute names inside the page's tags.
@@ -53,8 +55,10 @@ final class ShadowMarkup
     public static function html(string $html): string
     {
         $out = preg_replace_callback(
-            '~<!--.*?-->|<(script|textarea)\b((?:[^>"\']++|"[^"]*+"|\'[^\']*+\')*+)>(.*?)(</\1\s*+>)'
-                . '|<style\b((?:[^>"\']++|"[^"]*+"|\'[^\']*+\')*+)>(.*?)(</style\s*+>)'
+            // The raw-text elements' opening tags read values as TAG does, an
+            // unquoted `title=it's` included (CodeRabbit, ssr#215).
+            '~<!--.*?-->|<(script|textarea)\b(' . self::ATTRS . ')>(.*?)(</\1\s*+>)'
+                . '|<style\b(' . self::ATTRS . ')>(.*?)(</style\s*+>)'
                 . '|' . self::TAG . '~is',
             static function (array $m): string {
                 if (str_starts_with($m[0], '<!--')) {

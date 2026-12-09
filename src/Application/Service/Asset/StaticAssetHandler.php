@@ -161,9 +161,53 @@ readonly class StaticAssetHandler
             return false;
         }
 
+        if (strtolower(pathinfo($filePath, PATHINFO_EXTENSION)) === 'css') {
+            $filePath = self::shadowStylesheet($filePath);
+        }
         $this->serveFile($request, $response, $filePath, $uri, $queryString);
 
         return true;
+    }
+
+    /**
+     * A stylesheet as a shadow host serves it: its `[data-ui-*]` and
+     * `[data-ssr-*]` selectors renamed as the page's attributes are
+     * (ShadowMarkup), or the styles would not match. The renamed copy is cached
+     * by its content's hash, so the ETag and the gzip twin follow the bytes
+     * served. A file with nothing to rename, or one that cannot be read or
+     * cached, is served as it is.
+     */
+    private static function shadowStylesheet(string $filePath): string
+    {
+        $source = @file_get_contents($filePath);
+        if ($source === false) {
+            return $filePath;
+        }
+        $renamed = ShadowMarkup::css($source);
+        if ($renamed === $source) {
+            return $filePath;
+        }
+
+        $cacheDir = ProjectRoot::get() . '/var/cache/assets/shadow';
+        $copy = $cacheDir . '/' . substr(hash('sha256', $renamed), 0, 32) . '.css';
+        if (is_file($copy)) {
+            return $copy;
+        }
+        if (!is_dir($cacheDir) && !@mkdir($cacheDir, 0775, true) && !is_dir($cacheDir)) {
+            self::reportUncacheable($cacheDir, 'the directory could not be created');
+
+            return $filePath;
+        }
+        // Written aside and renamed: a reader never sees half a file.
+        $partial = $copy . '.' . bin2hex(random_bytes(4)) . '.tmp';
+        if (@file_put_contents($partial, $renamed) === false || !@rename($partial, $copy)) {
+            @unlink($partial);
+            self::reportUncacheable($cacheDir, 'the renamed stylesheet could not be written');
+
+            return $filePath;
+        }
+
+        return $copy;
     }
 
     /** A stylesheet bundle by its file name, nothing else in that directory. */

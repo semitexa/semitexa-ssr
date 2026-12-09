@@ -160,22 +160,30 @@ final class ShadowAssetPathsTest extends TestCase
         self::assertStringNotContainsString('/assets/', $css);
     }
 
+    /**
+     * The page's data-ui-* names are renamed on a shadow host (ShadowMarkup), so
+     * a stylesheet served at a neutral path is too, bundled or not: dev links
+     * platform-ui's components.css on its own (tk-shadow-ssr-plain-render).
+     */
     #[Test]
-    public function a_shadow_page_bundles_even_one_stylesheet_with_its_selectors_renamed(): void
+    public function a_shadow_stylesheet_selects_by_the_renamed_attributes(): void
     {
         file_put_contents($this->projectRoot . '/src/modules/site/Application/Static/css/c.css', '[data-ui-component="button"]{color:red}' . "\n");
-        $entries = [new AssetEntry(key: 'site:css:c', module: 'site', type: 'css', path: 'css/c.css')];
+        $handler = new StaticAssetHandler(new ModuleRegistry());
+        $uri = '/_/' . ShadowAssetPaths::id('site') . '/css/c.css';
 
-        $normal = AssetBundler::bundle($entries);
-        self::assertNull($normal, 'another host links one stylesheet as it is');
-
-        ShadowHosts::enter('landing.test');
-        $shadow = AssetBundler::bundle($entries);
-        self::assertIsArray($shadow);
-        self::assertCount(1, $shadow);
-        $css = (string) file_get_contents($this->projectRoot . '/public/assets/ssr/bundle/' . basename($shadow[0]));
+        $served = self::spy();
+        self::assertTrue($handler->handleShadow(self::request('GET', $uri), $served));
+        self::assertSame(200, $served->statusCode);
+        self::assertIsString($served->sentFile);
+        $css = (string) file_get_contents($served->sentFile);
         self::assertStringContainsString('[data-' . ShadowMarkup::token() . '-component="button"]', $css, 'the page and its styles carry the same names');
         self::assertStringNotContainsString('data-ui-', $css);
+        self::assertSame('"' . hash('sha256', $css) . '"', $served->headersSet['ETag'] ?? null, 'the ETag names the bytes served');
+
+        $plain = self::spy();
+        self::assertTrue($handler->handleShadow(self::request('GET', '/_/' . ShadowAssetPaths::id('site') . '/css/b.css'), $plain));
+        self::assertSame($this->projectRoot . '/src/modules/site/Application/Static/css/b.css', $plain->sentFile, 'nothing to rename: the file itself');
     }
 
     #[Test]

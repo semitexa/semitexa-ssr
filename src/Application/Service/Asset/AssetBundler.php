@@ -66,9 +66,7 @@ final class AssetBundler
      */
     public static function bundle(array $entries): ?array
     {
-        // On a shadow host one stylesheet is bundled too: the bundle is where
-        // its attribute selectors are renamed to match the page (ShadowMarkup).
-        if (count($entries) < (ShadowAssetPaths::active() ? 1 : 2)) {
+        if (count($entries) < 2) {
             return null;
         }
 
@@ -197,9 +195,7 @@ final class AssetBundler
             $parts[] = self::absolutiseUrls($css, $entry);
         }
 
-        $css = implode("\n", $parts);
-
-        return ShadowAssetPaths::active() ? ShadowMarkup::css($css) : $css;
+        return implode("\n", $parts);
     }
 
     private static function resolvePath(AssetEntry $entry): ?string

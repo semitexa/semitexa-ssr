@@ -14,8 +14,8 @@ use Semitexa\Core\Security\AppSecret;
  * stylesheets select by them (`[data-ui-component=...]`, 72 selectors each for
  * component and primitive): dropping them unstyles the page, keeping them
  * names the framework. On a shadow host both prefixes become `data-<token>-`
- * in the page's tags and in its stylesheet bundles alike, so the styles still
- * match. The token comes from an HMAC under APP_SECRET, like the asset ids:
+ * in the page's tags and in every stylesheet served at a neutral path
+ * (StaticAssetHandler), bundled or not, so the styles still match. The token comes from an HMAC under APP_SECRET, like the asset ids:
  * one per app, so two Semitexa sites do not share a marker either.
  *
  * Scripts are not rewritten: a component that needs the client runtime reads

@@ -5,7 +5,7 @@ Changes to `semitexa/ssr` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
-## Unreleased
+## 2026.12.10.1734 — 2026-12-10
 
 ### Changed
 - Works with Predis 3, which semitexa/core now requires (`predis/predis` `^3.7.1`, for two security advisories against every Predis 2). The two standing subscribers (live invalidations and the SSE wake) subscribe the Predis 3 way: the Predis 2 call, `pubSubLoop(['subscribe' => [...]])`, throws a `TypeError` there before anything is sent, and no live push would have arrived. The consumer class is `Predis\Consumer\PubSub\Consumer` (was `Predis\PubSub\Consumer`). Needs the semitexa/core release that requires Predis 3.

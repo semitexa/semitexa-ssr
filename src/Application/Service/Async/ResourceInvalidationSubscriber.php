@@ -193,8 +193,7 @@ final class ResourceInvalidationSubscriber
             );
 
             try {
-                /** @var \Predis\PubSub\Consumer $pubsub */
-                $pubsub = $connection->pubSubLoop(['subscribe' => $channels]);
+                $pubsub = $this->connectionFactory->subscribe($connection, $channels);
 
                 // The subscribe succeeded. If an incident is open, start the clock
                 // that closes it — see self::$recoveryTimerId.

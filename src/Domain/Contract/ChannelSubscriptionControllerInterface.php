@@ -15,7 +15,7 @@ namespace Semitexa\Ssr\Domain\Contract;
  * — subscribe-on-first-subscriber-for-scope, unsubscribe-on-last.
  *
  * This capability is a contract for two reasons:
- *  1. The live application target — a {@see \Predis\PubSub\Consumer} created inside
+ *  1. The live application target — a {@see \Predis\Consumer\PubSub\Consumer} created inside
  *     R3's blocking coroutine — only exists inside the running worker runtime, so
  *     R5 must be proven SYNTHETICALLY: a unit test drives the coordinator with a
  *     CAPTURING double that records the (un)subscribe calls, exactly as R3 used a

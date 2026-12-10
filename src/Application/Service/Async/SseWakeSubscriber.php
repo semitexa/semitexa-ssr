@@ -67,7 +67,7 @@ final class SseWakeSubscriber
     private ?\Predis\Client $activeConnection = null;
 
     /** The live subscription, for the heartbeat's PING; null between connections. */
-    private ?\Predis\PubSub\Consumer $activePubSub = null;
+    private ?\Predis\Consumer\PubSub\Consumer $activePubSub = null;
 
     private readonly SseWakeHeartbeat $heartbeat;
 
@@ -159,8 +159,7 @@ final class SseWakeSubscriber
             StandingCoroutines::declare('sse wake receiver', 'subscribed to ' . SseRedisSessionQueue::WAKE_CHANNEL . ' — waiting for a frame queued by another worker');
 
             try {
-                /** @var \Predis\PubSub\Consumer $pubsub */
-                $pubsub = $connection->pubSubLoop(['subscribe' => [SseRedisSessionQueue::WAKE_CHANNEL]]);
+                $pubsub = $this->connectionFactory->subscribe($connection, [SseRedisSessionQueue::WAKE_CHANNEL]);
                 $this->activePubSub = $pubsub;
 
                 // Predis yields each message as a stdClass ({kind, channel, payload}).

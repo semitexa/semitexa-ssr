@@ -8,6 +8,9 @@ use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Predis\Client;
+use Predis\Connection\Resource\Stream;
+use Predis\Connection\StreamConnection;
+use Semitexa\Core\Redis\RedisConnectionFactory;
 use Semitexa\Ssr\Application\Service\Async\RedisSubscribeConnectionFactory;
 use Semitexa\Ssr\Application\Service\Async\SseRedisSessionQueue;
 use Semitexa\Ssr\Application\Service\Async\SseSessionRegistry;
@@ -35,7 +38,9 @@ final class RedisSubscribeOnPredis3Test extends TestCase
         self::assertIsResource($socket, 'needs the Redis that REDIS_HOST names: this gate must not pass unchecked');
         fclose($socket);
 
-        $this->config = ['scheme' => 'tcp', 'host' => $host, 'port' => $port, 'password' => (string) (getenv('REDIS_PASSWORD') ?: '')];
+        // Strictly false: `?:` would turn the password "0" into no password.
+        $password = getenv('REDIS_PASSWORD');
+        $this->config = ['scheme' => 'tcp', 'host' => $host, 'port' => $port, 'password' => $password === false ? '' : $password];
     }
 
     #[Test]
@@ -46,6 +51,13 @@ final class RedisSubscribeOnPredis3Test extends TestCase
         $two = 'semitexa-test-sub-' . bin2hex(random_bytes(4));
 
         $connection = $factory->create();
+        // The subscriber parks its read forever (read_write_timeout -1); this test may not.
+        // Predis 3 wraps the socket in a PSR-7 Stream with no timeout setter; read its handle.
+        $node = $connection->getConnection();
+        self::assertInstanceOf(StreamConnection::class, $node);
+        $socket = (new \ReflectionProperty(Stream::class, 'stream'))->getValue($node->getResource());
+        self::assertIsResource($socket);
+        self::assertTrue(stream_set_timeout($socket, 5));
         $pubsub = $factory->subscribe($connection, [$one, $two]);
         try {
             self::assertSame(['subscribe', $one], $this->next($pubsub, ['kind', 'channel']));
@@ -142,6 +154,8 @@ final class RedisSubscribeOnPredis3Test extends TestCase
             'host' => $this->config['host'],
             'port' => $this->config['port'],
             'password' => $this->config['password'] !== '' ? $this->config['password'] : null,
-        ]);
+            'timeout' => 5,
+            'read_write_timeout' => 5,
+        ], ['connections' => new RedisConnectionFactory()]);
     }
 }

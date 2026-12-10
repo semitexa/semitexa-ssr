@@ -84,7 +84,7 @@ final class SseWakeHeartbeatTest extends TestCase
         // closed nothing, and no test would see either call go missing.
         $registry = new SseSessionRegistry();
         $subscriber = new SseWakeSubscriber($registry, new RedisSubscribeConnectionFactory(['scheme' => 'tcp', 'host' => '127.0.0.1', 'port' => 1, 'password' => '']));
-        $pubsub = $this->createMock(\Predis\PubSub\Consumer::class);
+        $pubsub = $this->createMock(\Predis\Consumer\PubSub\Consumer::class);
         $pubsub->expects(self::once())->method('ping')->with('semitexa-sse-wake');
         $connection = $this->createMock(\Predis\Client::class);
         $connection->expects(self::once())->method('disconnect');
@@ -102,7 +102,7 @@ final class SseWakeHeartbeatTest extends TestCase
         $registry = new SseSessionRegistry();
         $subscriber = new SseWakeSubscriber($registry, new RedisSubscribeConnectionFactory(['scheme' => 'tcp', 'host' => '127.0.0.1', 'port' => 1, 'password' => '']));
         $registry->open('sess-1', new \stdClass(), '', '');
-        $pubsub = $this->createMock(\Predis\PubSub\Consumer::class);
+        $pubsub = $this->createMock(\Predis\Consumer\PubSub\Consumer::class);
         $pubsub->method('ping')->willThrowException(new \RuntimeException('Broken pipe'));
         $connection = $this->createMock(\Predis\Client::class);
         $connection->expects(self::once())->method('disconnect');
@@ -117,7 +117,7 @@ final class SseWakeHeartbeatTest extends TestCase
     }
 
     /** What the subscribe loop holds while a subscription is live. */
-    private function attach(SseWakeSubscriber $subscriber, \Predis\PubSub\Consumer $pubsub, \Predis\Client $connection): void
+    private function attach(SseWakeSubscriber $subscriber, \Predis\Consumer\PubSub\Consumer $pubsub, \Predis\Client $connection): void
     {
         $reflection = new \ReflectionClass($subscriber);
         $reflection->getProperty('activePubSub')->setValue($subscriber, $pubsub);

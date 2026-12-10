@@ -1,0 +1,147 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Ssr\Tests\Integration\Async;
+
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
+use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\TestCase;
+use Predis\Client;
+use Semitexa\Ssr\Application\Service\Async\RedisSubscribeConnectionFactory;
+use Semitexa\Ssr\Application\Service\Async\SseRedisSessionQueue;
+use Semitexa\Ssr\Application\Service\Async\SseSessionRegistry;
+use Semitexa\Ssr\Application\Service\Async\SseWakeSubscriber;
+
+/**
+ * tk-predis-3-security-advisories: on Predis 3 the Predis 2 way to subscribe,
+ * `pubSubLoop(['subscribe' => [...]])`, throws a TypeError before anything is
+ * sent. Both standing subscribers used it; every unit test of them stood in for
+ * Predis, so the whole suite stayed green while no live push could arrive.
+ *
+ * Against a real Redis, because the question is what the library does.
+ */
+final class RedisSubscribeOnPredis3Test extends TestCase
+{
+    /** @var array{scheme: string, host: string, port: int, password: string} */
+    private array $config;
+
+    protected function setUp(): void
+    {
+        $host = getenv('REDIS_HOST') ?: '';
+        $port = (int) (getenv('REDIS_PORT') ?: 6379);
+        $socket = $host === '' ? false : @fsockopen($host, $port, $errno, $errstr, 0.5);
+        // Not skipped: the subscribers were broken for exactly as long as nothing asked a real Redis.
+        self::assertIsResource($socket, 'needs the Redis that REDIS_HOST names: this gate must not pass unchecked');
+        fclose($socket);
+
+        $this->config = ['scheme' => 'tcp', 'host' => $host, 'port' => $port, 'password' => (string) (getenv('REDIS_PASSWORD') ?: '')];
+    }
+
+    #[Test]
+    public function a_dedicated_connection_subscribes_to_several_channels_and_reads_what_is_published(): void
+    {
+        $factory = new RedisSubscribeConnectionFactory($this->config);
+        $one = 'semitexa-test-sub-' . bin2hex(random_bytes(4));
+        $two = 'semitexa-test-sub-' . bin2hex(random_bytes(4));
+
+        $connection = $factory->create();
+        $pubsub = $factory->subscribe($connection, [$one, $two]);
+        try {
+            self::assertSame(['subscribe', $one], $this->next($pubsub, ['kind', 'channel']));
+            self::assertSame(['subscribe', $two], $this->next($pubsub, ['kind', 'channel']));
+
+            $this->publisher()->publish($two, 'changed');
+            self::assertSame(['message', $two, 'changed'], $this->next($pubsub, ['kind', 'channel', 'payload']));
+
+            // The wake subscriber's heartbeat: a PING on the subscribed connection comes back in the loop.
+            $pubsub->ping('semitexa-sse-wake');
+            self::assertSame(['pong', 'semitexa-sse-wake'], $this->next($pubsub, ['kind', 'payload']));
+        } finally {
+            $pubsub->stop(true);
+        }
+    }
+
+    #[Test]
+    public function a_subscription_without_a_channel_is_refused_before_redis_is_asked(): void
+    {
+        $factory = new RedisSubscribeConnectionFactory($this->config);
+
+        $this->expectException(\InvalidArgumentException::class);
+        $factory->subscribe($factory->create(), []);
+    }
+
+    /**
+     * The real loop, in a coroutine as a worker runs it: it confirms its
+     * subscription, hears a wake another connection published, and ends when
+     * stop() closes the connection under its parked read.
+     */
+    #[Test]
+    #[RunInSeparateProcess]
+    public function the_wake_loop_subscribes_hears_a_wake_and_stops(): void
+    {
+        $healthy = false;
+        $woken = false;
+        $stopped = false;
+        $sessionId = 'sse-wake-' . bin2hex(random_bytes(4));
+
+        \Swoole\Runtime::enableCoroutine(SWOOLE_HOOK_ALL);
+        \Swoole\Coroutine\run(function () use (&$healthy, &$woken, &$stopped, $sessionId): void {
+            $registry = new SseSessionRegistry();
+            $registry->open($sessionId, new \stdClass(), 'tenant', '');
+            $subscriber = new SseWakeSubscriber($registry, new RedisSubscribeConnectionFactory($this->config));
+            try {
+                $subscriber->ensureRunning();
+                $healthy = $this->within(3.0, static fn (): bool => $subscriber->isHealthy());
+                // A session opens marked, and the confirmed subscription marks it again: start clean.
+                $registry->takeRedisDirty($sessionId);
+
+                $this->publisher()->publish(SseRedisSessionQueue::WAKE_CHANNEL, $sessionId);
+                $woken = $this->within(3.0, static fn (): bool => $registry->takeRedisDirty($sessionId));
+            } finally {
+                $subscriber->stop();
+                $stopped = $this->within(3.0, static fn (): bool => !$subscriber->isRunning());
+            }
+        });
+
+        self::assertTrue($healthy, 'the subscription was confirmed');
+        self::assertTrue($woken, 'a wake published by another connection reached the session');
+        self::assertTrue($stopped, 'stop() ended the loop');
+    }
+
+    /**
+     * @param list<string> $fields
+     * @return list<mixed>
+     */
+    private function next(\Iterator $pubsub, array $fields): array
+    {
+        self::assertTrue($pubsub->valid(), 'the consumer is subscribed');
+        $message = $pubsub->current();
+        self::assertIsObject($message);
+
+        return array_map(static fn (string $field): mixed => $message->{$field} ?? null, $fields);
+    }
+
+    /** @param \Closure(): bool $holds */
+    private function within(float $seconds, \Closure $holds): bool
+    {
+        $until = microtime(true) + $seconds;
+        while (microtime(true) < $until) {
+            if ($holds()) {
+                return true;
+            }
+            \Swoole\Coroutine::sleep(0.02);
+        }
+
+        return $holds();
+    }
+
+    private function publisher(): Client
+    {
+        return new Client([
+            'host' => $this->config['host'],
+            'port' => $this->config['port'],
+            'password' => $this->config['password'] !== '' ? $this->config['password'] : null,
+        ]);
+    }
+}

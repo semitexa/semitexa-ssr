@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Semitexa\Ssr\Application\Service\Async;
 
 use Predis\Client;
+use Predis\Consumer\PubSub\Consumer;
 use Semitexa\Core\Environment;
 
 /**
@@ -83,5 +84,32 @@ final class RedisSubscribeConnectionFactory
         }
 
         return new Client($params);
+    }
+
+    /**
+     * Subscribe a dedicated connection to these channels and return the
+     * consumer the loop reads.
+     *
+     * Predis 3 takes the channels as arguments of `subscribe()`. The Predis 2
+     * form, `pubSubLoop(['subscribe' => [...]])`, hands the whole list to
+     * `subscribe(string ...$channels)` as one argument and throws a TypeError
+     * before anything is sent: the loop would drop and reconnect for ever, with
+     * no live push at all. An integration test holds this against a real Redis.
+     *
+     * @param list<string> $channels at least one
+     */
+    public function subscribe(Client $connection, array $channels): Consumer
+    {
+        if ($channels === []) {
+            throw new \InvalidArgumentException('A subscription needs at least one channel.');
+        }
+
+        $pubsub = $connection->pubSubLoop();
+        if (!$pubsub instanceof Consumer) {
+            throw new \LogicException('Predis returned no pub/sub consumer for a dedicated connection.');
+        }
+        $pubsub->subscribe(...$channels);
+
+        return $pubsub;
     }
 }

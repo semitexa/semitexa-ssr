@@ -7,6 +7,7 @@ namespace Semitexa\Ssr\Application\Service\Async;
 use Predis\Client;
 use Predis\Consumer\PubSub\Consumer;
 use Semitexa\Core\Environment;
+use Semitexa\Core\Redis\RedisConnectionFactory;
 
 /**
  * Track R · R3 — vends the DEDICATED Predis connection the subscriber's blocking
@@ -83,7 +84,8 @@ final class RedisSubscribeConnectionFactory
             $params['password'] = $this->config['password'];
         }
 
-        return new Client($params);
+        // Predis's own factory skips AUTH for the password "0" (empty("0")).
+        return new Client($params, ['connections' => new RedisConnectionFactory()]);
     }
 
     /**

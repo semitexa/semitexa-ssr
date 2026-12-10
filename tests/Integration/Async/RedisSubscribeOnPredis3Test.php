@@ -44,8 +44,14 @@ final class RedisSubscribeOnPredis3Test extends TestCase
     }
 
     #[Test]
+    #[RunInSeparateProcess]
     public function a_dedicated_connection_subscribes_to_several_channels_and_reads_what_is_published(): void
     {
+        // The connect handshake (HELLO) already reads with the subscriber's
+        // timeout of -1: a Redis that accepts TCP and never answers would hang
+        // the test before any socket timeout could be set. The alarm ends this
+        // separate process instead, which PHPUnit reports as a failure.
+        pcntl_alarm(30);
         $factory = new RedisSubscribeConnectionFactory($this->config);
         $one = 'semitexa-test-sub-' . bin2hex(random_bytes(4));
         $two = 'semitexa-test-sub-' . bin2hex(random_bytes(4));
@@ -71,6 +77,7 @@ final class RedisSubscribeOnPredis3Test extends TestCase
             self::assertSame(['pong', 'semitexa-sse-wake'], $this->next($pubsub, ['kind', 'payload']));
         } finally {
             $pubsub->stop(true);
+            pcntl_alarm(0);
         }
     }
 

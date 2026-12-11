@@ -33,7 +33,7 @@ final class SitemapPartHandler implements TypedHandlerInterface
 
     public function handle(SitemapPartPayload $payload, ResourceResponse $resource): ResourceResponse
     {
-        $part = preg_replace('/[^a-zA-Z0-9_-]/', '', $payload->part);
+        $part = preg_replace('/[^a-zA-Z0-9_-]/', '', $payload->getPart());
         if ($part === '' || $part === null) {
             return $resource
                 ->setContent('')

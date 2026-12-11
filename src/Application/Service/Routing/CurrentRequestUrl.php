@@ -66,9 +66,18 @@ final class CurrentRequestUrl
             return '';
         }
 
-        $headers = self::stringMap($request->header ?? null);
-        $server = self::stringMap($request->server ?? null);
+        return self::originFrom(self::stringMap($request->header ?? null), self::stringMap($request->server ?? null));
+    }
 
+    /**
+     * The origin a request's headers and server vars give, '' when none.
+     *
+     * @internal public for its test; call origin()
+     * @param array<string, string> $headers lower-case names
+     * @param array<string, string> $server
+     */
+    public static function originFrom(array $headers, array $server): string
+    {
         $host = self::firstCsvValue($headers['x-forwarded-host'] ?? $headers['host'] ?? '');
         if ($host === '') {
             return '';
@@ -84,7 +93,12 @@ final class CurrentRequestUrl
             return '';
         }
 
-        $scheme = self::firstCsvValue($headers['x-forwarded-proto'] ?? '');
+        $scheme = strtolower(self::firstCsvValue($headers['x-forwarded-proto'] ?? ''));
+        // Client-supplied unless a proxy overwrites it: only a web scheme may
+        // reach canonical, share and og:image URLs (`javascript` would not).
+        if ($scheme !== 'http' && $scheme !== 'https') {
+            $scheme = '';
+        }
         if ($scheme === '') {
             $https = strtolower($server['https'] ?? '');
             $scheme = ($https === 'on' || $https === '1') ? 'https' : '';

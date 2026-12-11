@@ -26,7 +26,7 @@ final class SeoMetaAbsoluteUrlTest extends TestCase
 
     protected function setUp(): void
     {
-        foreach (['APP_URL', 'APP_HOST', 'APP_ENV'] as $key) {
+        foreach (['APP_URL', 'APP_HOST', 'APP_ENV', 'APP_SCHEME'] as $key) {
             $this->saved[$key] = getenv($key);
             putenv($key . '=');
         }

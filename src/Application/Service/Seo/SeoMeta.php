@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace Semitexa\Ssr\Application\Service\Seo;
 
+use Semitexa\Core\Environment;
+use Semitexa\Core\Log\StaticLoggerBridge;
 use Semitexa\Core\Support\CoroutineLocal;
+use Semitexa\Ssr\Application\Service\Routing\CurrentRequestUrl;
 
 /**
  * The page's title and meta tags while one request renders it: per coroutine
@@ -18,6 +21,9 @@ final class SeoMeta
     private const KEY_TITLE = '__seo_title';
     private const KEY_TITLE_SUFFIX = '__seo_title_suffix';
     private const KEY_TITLE_PREFIX = '__seo_title_prefix';
+
+    /** Tags whose value a crawler fetches or follows: an absolute URL, or it is dropped. */
+    private const URL_TAGS = ['og:image', 'og:image:secure_url', 'og:video', 'og:audio', 'og:url', 'twitter:image'];
 
     public static function setTitle(string $title, ?string $suffix = null, ?string $prefix = null): void
     {
@@ -55,6 +61,9 @@ final class SeoMeta
 
         if ($content === null || $content === '') {
             return '';
+        }
+        if (in_array($name, self::URL_TAGS, true)) {
+            $content = self::absoluteUrl($name, $content);
         }
 
         $safeName = htmlspecialchars($name, ENT_QUOTES, 'UTF-8');
@@ -102,6 +111,29 @@ final class SeoMeta
         CoroutineLocal::remove(self::KEY_TITLE);
         CoroutineLocal::remove(self::KEY_TITLE_SUFFIX);
         CoroutineLocal::remove(self::KEY_TITLE_PREFIX);
+    }
+
+    /**
+     * '/media/cover.png' resolved against the site's origin: crawlers drop a
+     * relative og:image. An absolute URL is left as it is; a value with no
+     * scheme and no leading slash is printed as written, and reported in dev.
+     */
+    private static function absoluteUrl(string $name, string $content): string
+    {
+        if (str_starts_with($content, '/') && !str_starts_with($content, '//')) {
+            $origin = CurrentRequestUrl::origin();
+
+            return $origin !== '' ? rtrim($origin, '/') . $content : $content;
+        }
+        if (!str_starts_with($content, '//') && parse_url($content, PHP_URL_SCHEME) === null
+            && Environment::getEnvValue('APP_ENV') === 'dev') {
+            StaticLoggerBridge::warning('ssr', 'A meta tag that crawlers fetch holds a relative URL; give it a leading slash or a full URL', [
+                'tag' => $name,
+                'content' => $content,
+            ]);
+        }
+
+        return $content;
     }
 
     /** @return array<string, string> */

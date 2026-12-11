@@ -16,4 +16,18 @@ use Semitexa\Core\Http\Response\ResourceResponse;
 final class SitemapPartPayload
 {
     public string $part = '';
+
+    /**
+     * The hydrator binds `{part}` through this setter only: without it every
+     * /sitemap-N.xml reached the handler with an empty part and answered 404.
+     */
+    public function setPart(string $part): void
+    {
+        $this->part = $part;
+    }
+
+    public function getPart(): string
+    {
+        return $this->part;
+    }
 }

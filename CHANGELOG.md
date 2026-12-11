@@ -5,6 +5,11 @@ Changes to `semitexa/ssr` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
+## Unreleased
+
+### Fixed
+- `/sitemap-{part}.xml` serves its part. The route's payload had no setter for `{part}`, so every request reached the handler with an empty part and answered 404: a generated part (sites above 50,000 URLs) and a project's own `sitemap-*.xml` file alike.
+
 ## 2026.12.10.1734 — 2026-12-10
 
 ### Changed

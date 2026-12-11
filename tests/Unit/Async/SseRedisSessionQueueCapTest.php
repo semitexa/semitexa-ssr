@@ -100,10 +100,22 @@ final class SseRedisSessionQueueCapTest extends TestCase
         self::queueOver($lists)->push('sess-1', [['n' => 3], ['n' => 4], ['n' => 5]]);
         self::queueOver($lists)->pushRaw('sess-1', '{"n":6}');
 
+        // verify:accept-test-change pushRaw now returns a refused frame to the HEAD (tk-sse-requeued-frame-goes-to-the-tail); at the cap the head is the oldest end, so the cap still holds and drops it like any oldest frame.
         self::assertSame(
-            ['{"n":3}', '{"n":4}', '{"n":5}', '{"n":6}'],
+            ['{"n":2}', '{"n":3}', '{"n":4}', '{"n":5}'],
             $lists[SseRedisSessionQueue::key('sess-1')],
         );
+    }
+
+    #[Test]
+    public function a_refused_frame_goes_back_to_the_head_and_drains_first(): void
+    {
+        $lists = [];
+        // Frames 1, 2, 3 queued; 1 is popped, the socket refuses it, it is requeued.
+        self::queueOver($lists)->push('sess-1', [['n' => 2], ['n' => 3]]);
+        self::queueOver($lists)->pushRaw('sess-1', '{"n":1}');
+
+        self::assertSame(['{"n":1}', '{"n":2}', '{"n":3}'], $lists[SseRedisSessionQueue::key('sess-1')]);
     }
 
     #[Test]
@@ -158,7 +170,7 @@ final class SseRedisSessionQueueCapTest extends TestCase
     }
 
     /**
-     * A queue over a client that keeps its lists in $lists: RPUSH answers the
+     * A queue over a client that keeps its lists in $lists: RPUSH and LPUSH answer the
      * new length and LTRIM takes negative indices, as Redis does.
      *
      * @param array<string, list<string>> $lists
@@ -176,12 +188,15 @@ final class SseRedisSessionQueueCapTest extends TestCase
             {
                 $name = strtoupper($commandID);
                 $key = is_string($arguments[0] ?? null) ? $arguments[0] : '';
-                if ($name === 'RPUSH') {
+                if ($name === 'RPUSH' || $name === 'LPUSH') {
                     $values = [];
                     foreach ((array) ($arguments[1] ?? []) as $value) {
                         $values[] = is_string($value) ? $value : '';
                     }
-                    $this->lists[$key] = array_merge($this->lists[$key] ?? [], $values);
+                    // LPUSH inserts each value at the head in turn, as Redis does.
+                    $this->lists[$key] = $name === 'RPUSH'
+                        ? array_merge($this->lists[$key] ?? [], $values)
+                        : array_merge(array_reverse($values), $this->lists[$key] ?? []);
 
                     return count($this->lists[$key]);
                 }

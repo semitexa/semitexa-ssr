@@ -8,6 +8,7 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 ## Unreleased
 
 ### Fixed
+- A live-update frame the socket refused goes back to the head of the session's Redis queue, so a reconnecting client receives frames in their order (it got 2, 3, 1).
 - `/sitemap-{part}.xml` serves its part. The route's payload had no setter for `{part}`, so every request reached the handler with an empty part and answered 404: a generated part (sites above 50,000 URLs) and a project's own `sitemap-*.xml` file alike.
 
 ## 2026.12.10.1734 — 2026-12-10

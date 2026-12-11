@@ -207,12 +207,17 @@ final class SseRedisSessionQueue implements SseSessionQueueInterface
      * the newest frames, these among them. A pop between the push and the
      * trim takes the oldest frame, which the trim would have dropped anyway.
      *
+     * $atHead puts the frame back where it was popped from: a frame the socket
+     * refused is older than everything still queued, and pushed to the tail it
+     * reached a reconnecting client after them (drained 2, 3, 1). At the cap it
+     * is the oldest frame and trimmed like one.
+     *
      * @param list<string> $encoded
      */
-    private static function append(Client $redis, string $sessionId, array $encoded): void
+    private static function append(Client $redis, string $sessionId, array $encoded, bool $atHead = false): void
     {
         $queueKey = self::key($sessionId);
-        $depth = $redis->rpush($queueKey, $encoded);
+        $depth = $atHead ? $redis->lpush($queueKey, $encoded) : $redis->rpush($queueKey, $encoded);
         $cap = SseSessionRegistry::queueCap();
         if ($depth > $cap) {
             $redis->ltrim($queueKey, -$cap, -1);
@@ -360,7 +365,7 @@ final class SseRedisSessionQueue implements SseSessionQueueInterface
      */
     public function pushRaw(string $sessionId, string $raw): void
     {
-        $this->write($sessionId, [$raw], 'Redis SSE requeue failed');
+        $this->write($sessionId, [$raw], 'Redis SSE requeue failed', [], atHead: true);
     }
 
     /**
@@ -426,7 +431,7 @@ final class SseRedisSessionQueue implements SseSessionQueueInterface
      * @param list<string> $encoded
      * @param array<string, mixed> $logContext
      */
-    private function write(string $sessionId, array $encoded, string $errorMessage, array $logContext = []): void
+    private function write(string $sessionId, array $encoded, string $errorMessage, array $logContext = [], bool $atHead = false): void
     {
         $pool = $this->pool->get();
         if ($pool === null) {
@@ -434,9 +439,9 @@ final class SseRedisSessionQueue implements SseSessionQueueInterface
         }
 
         try {
-            $pool->withConnection(static function ($redis) use ($sessionId, $encoded): void {
+            $pool->withConnection(static function ($redis) use ($sessionId, $encoded, $atHead): void {
                 /** @var Client $redis */
-                self::append($redis, $sessionId, $encoded);
+                self::append($redis, $sessionId, $encoded, $atHead);
             });
         } catch (\Throwable $e) {
             self::reportFailure($errorMessage, $e, $logContext + ['session_id' => $sessionId]);

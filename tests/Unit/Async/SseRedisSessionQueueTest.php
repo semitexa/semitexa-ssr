@@ -143,7 +143,8 @@ final class SseRedisSessionQueueTest extends TestCase
 
         $commands = [];
         self::recordingQueue($commands)->pushRaw('sess-3', '{"type":"ui.patch"}');
-        self::assertSame(['RPUSH', 'EXPIRE', 'SADD sess-3', 'EXPIRE', 'PUBLISH semitexa_sse_wake sess-3'], $commands);
+        // A refused frame goes back to the head (LPUSH); the expire, pending mark and wake are the same.
+        self::assertSame(['LPUSH', 'EXPIRE', 'SADD sess-3', 'EXPIRE', 'PUBLISH semitexa_sse_wake sess-3'], $commands);
     }
 
     #[Test]

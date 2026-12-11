@@ -8,6 +8,7 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 ## Unreleased
 
 ### Fixed
+- A path-only `og:image`, `og:image:secure_url`, `og:video`, `og:audio`, `og:url` or `twitter:image` (`/media/cover.png`, as the CMS editor field gives it) is printed as an absolute URL against the site's origin; crawlers drop a relative one. An absolute URL is printed as written; a value with no scheme and no leading slash is printed as written and logged in dev.
 - A live-update frame the socket refused goes back to the head of the session's Redis queue, so a reconnecting client receives frames in their order (it got 2, 3, 1).
 - `/sitemap-{part}.xml` serves its part. The route's payload had no setter for `{part}`, so every request reached the handler with an empty part and answered 404: a generated part (sites above 50,000 URLs) and a project's own `sitemap-*.xml` file alike.
 

@@ -5,7 +5,7 @@ Changes to `semitexa/ssr` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
-## Unreleased
+## 2026.12.11.2245 — 2026-12-11
 
 ### Fixed
 - A path-only `og:image`, `og:image:secure_url`, `og:video`, `og:audio`, `og:url` or `twitter:image` (`/media/cover.png`, as the CMS editor field gives it) is printed as an absolute URL against the site's origin; crawlers drop a relative one. An absolute URL is printed as written; a value with no scheme and no leading slash is printed as written and logged in dev.

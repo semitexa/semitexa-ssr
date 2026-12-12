@@ -264,6 +264,32 @@ final class UrlAttributeCannotRunScriptTest extends TestCase
     }
 
     #[Test]
+    public function a_tag_inside_a_script_or_style_body_does_not_hide_the_next_attribute(): void
+    {
+        self::assertSame(
+            '<script>const s = \'<a href="\';</script><a href="about:invalid">x</a>',
+            $this->render('<script>const s = \'<a href="\';</script><a href="{{ url }}">x</a>', ['url' => 'javascript:alert(1)']),
+        );
+        self::assertSame(
+            '<STYLE>a[title="<b x=\'"]{}</style ><a href="about:invalid">x</a>',
+            $this->render('<STYLE>a[title="<b x=\'"]{}</style ><a href="{{ url }}">x</a>', ['url' => 'javascript:alert(1)']),
+        );
+        self::assertSame(
+            '<textarea><img alt="</textarea><a href="about:invalid">x</a>',
+            $this->render('<textarea><img alt="</textarea><a href="{{ url }}">x</a>', ['url' => 'javascript:alert(1)']),
+        );
+    }
+
+    #[Test]
+    public function a_script_elements_own_src_is_still_checked(): void
+    {
+        self::assertSame(
+            '<script src="about:invalid"></script>',
+            $this->render('<script src="{{ url }}"></script>', ['url' => 'javascript:alert(1)']),
+        );
+    }
+
+    #[Test]
     public function an_unquoted_value_and_a_comment_are_read_right(): void
     {
         self::assertSame(

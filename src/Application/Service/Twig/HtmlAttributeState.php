@@ -12,8 +12,10 @@ namespace Semitexa\Ssr\Application\Service\Twig;
  * Quote-aware, which is the point: in `<a title="1 > 0" href="{{ url }}">`
  * the `>` belongs to the title's value and the tag is still open; in
  * `<p title='Use href="{{ label }}"'>` the `href="` is title text, not an
- * attribute. A comment is skipped. Script and style bodies are not parsed
- * apart: a URL attribute does not start inside them.
+ * attribute. A comment is skipped, and the body of a raw-text element
+ * (`<script>`, `<style>`, `<textarea>`, `<title>`, ...) is read as the
+ * browser reads it: text up to its own closing tag, so a `<a href="` inside
+ * a script string opens nothing.
  */
 final class HtmlAttributeState
 {
@@ -24,6 +26,10 @@ final class HtmlAttributeState
     private const VALUE = 4;
     private const UNQUOTED = 5;
     private const COMMENT = 6;
+    private const RAW = 7;
+
+    /** Elements whose body is text up to their own closing tag. */
+    private const RAW_TEXT = ['script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript', 'plaintext'];
 
     /** The element of the tag being read, lowercase; '' for a closing tag. */
     public string $tag = '';
@@ -35,6 +41,9 @@ final class HtmlAttributeState
     public string $quote = '';
 
     private int $state = self::OUT;
+
+    /** The raw-text element whose body is being read. */
+    private string $rawTag = '';
 
     /** Whether the value has anything but whitespace so far. */
     private bool $valueStarted = false;
@@ -61,6 +70,16 @@ final class HtmlAttributeState
                         $this->state = self::TAG;
                     }
                     break;
+                case self::RAW:
+                    $close = '</' . $this->rawTag;
+                    if ($c === '<' && strncasecmp(substr($text, $i, strlen($close)), $close, strlen($close)) === 0
+                        && preg_match('/\G[\s\/>]|\G$/', $text, $m, 0, $i + strlen($close)) === 1) {
+                        $this->rawTag = '';
+                        $this->tag = '';
+                        $this->state = self::TAG;
+                        $i += strlen($close) - 1;
+                    }
+                    break;
                 case self::COMMENT:
                     if (substr($text, $i, 3) === '-->') {
                         $this->state = self::OUT;
@@ -80,7 +99,7 @@ final class HtmlAttributeState
                     // no break
                 case self::TAG:
                     if ($c === '>') {
-                        $this->state = self::OUT;
+                        $this->closeTag();
                     } elseif (!ctype_space($c) && $c !== '/') {
                         preg_match('/\G[^\s=>\/]+/', $text, $m, 0, $i);
                         $this->attribute = strtolower($m[0] ?? $c);
@@ -94,7 +113,7 @@ final class HtmlAttributeState
                         $this->valueStarted = false;
                         $this->state = self::VALUE;
                     } elseif ($c === '>') {
-                        $this->state = self::OUT;
+                        $this->closeTag();
                     } elseif (!ctype_space($c)) {
                         $this->quote = '';
                         $this->valueStarted = true;
@@ -110,13 +129,25 @@ final class HtmlAttributeState
                     break;
                 case self::UNQUOTED:
                     if ($c === '>') {
-                        $this->state = self::OUT;
+                        $this->closeTag();
                     } elseif (ctype_space($c)) {
                         $this->state = self::TAG;
                     }
                     break;
             }
         }
+    }
+
+    /** The `>` of a tag: a raw-text element's body follows, else plain HTML. */
+    private function closeTag(): void
+    {
+        if (in_array($this->tag, self::RAW_TEXT, true)) {
+            $this->rawTag = $this->tag;
+            $this->state = self::RAW;
+
+            return;
+        }
+        $this->state = self::OUT;
     }
 
     /**

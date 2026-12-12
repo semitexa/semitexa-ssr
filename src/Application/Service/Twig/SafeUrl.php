@@ -72,12 +72,16 @@ final class SafeUrl
             return false;
         }
 
-        return match ($m[1]) {
-            'javascript', 'vbscript' => true,
-            'data' => preg_match(self::MEDIA_DATA, $normalized) !== 1
-                && !($media && preg_match(self::SVG_DATA, $normalized) === 1)
-                && !($download && preg_match(self::DOWNLOAD_DATA, $normalized) === 1),
-            default => false,
-        };
+        if ($m[1] !== 'data') {
+            return $m[1] === 'javascript' || $m[1] === 'vbscript';
+        }
+        // The type is read as a fetch reads it: only tabs and newlines go, and
+        // the ends are trimmed. A space inside it (`data:im age/png,...`) makes
+        // the type invalid, served as text/plain, so it must not match here.
+        $type = strtolower(trim((string) preg_replace('/[\t\n\r]+/', '', $decoded), "\x00..\x20"));
+
+        return preg_match(self::MEDIA_DATA, $type) !== 1
+            && !($media && preg_match(self::SVG_DATA, $type) === 1)
+            && !($download && preg_match(self::DOWNLOAD_DATA, $type) === 1);
     }
 }

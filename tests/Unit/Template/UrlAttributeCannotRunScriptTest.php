@@ -219,6 +219,16 @@ final class UrlAttributeCannotRunScriptTest extends TestCase
             '<a class="b" href="data:text/csv,a" download>x</a>',
             $this->render('<a class="{{ c }}" href="{{ u|semitexa_safe_url(false, true) }}" download>x</a>', ['c' => 'b', 'u' => 'data:text/csv,a']),
         );
+        // A space inside the type makes it invalid: a fetch serves text/plain.
+        self::assertSame(
+            '<script src="about:invalid"></script>',
+            $this->render('<script src="{{ u }}"></script>', ['u' => "data:im age/png,x"]),
+        );
+        // A tab or newline inside is dropped by the URL parser: still an image.
+        self::assertSame(
+            "<img src=\"data:im\tage/png;base64,AAAA\">",
+            $this->render('<img src="{{ u }}">', ['u' => "data:im\tage/png;base64,AAAA"]),
+        );
         // A media data: URL is never run, not even as a script's src.
         self::assertSame(
             '<script src="data:image/png;base64,AAAA"></script>',

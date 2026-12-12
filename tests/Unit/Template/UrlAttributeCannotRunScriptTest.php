@@ -194,6 +194,61 @@ final class UrlAttributeCannotRunScriptTest extends TestCase
             '<a href="data:application/pdf;base64,AAAA">x</a>',
             $this->render('<a href="{{ u }}">x</a>', ['u' => 'data:application/pdf;base64,AAAA']),
         );
+        self::assertSame(
+            '<area href="data:text/plain,notes">',
+            $this->render('<area href="{{ u }}">', ['u' => 'data:text/plain,notes']),
+        );
+    }
+
+    #[Test]
+    public function a_text_data_url_is_kept_only_as_the_target_of_a_link(): void
+    {
+        // A classic script runs a text/plain response: a data: URL sends no nosniff.
+        self::assertSame(
+            '<script src="about:invalid"></script>',
+            $this->render('<script src="{{ u }}"></script>', ['u' => 'data:text/plain,alert(1)']),
+        );
+        self::assertSame(
+            '<iframe src="about:invalid"></iframe>',
+            $this->render('<iframe src="{{ u }}"></iframe>', ['u' => 'data:application/json,{}']),
+        );
+        // The element is not in sight: it could be a script.
+        self::assertSame(
+            '<a class="b" href="about:invalid" download>x</a>',
+            $this->render('<a class="{{ c }}" href="{{ u }}" download>x</a>', ['c' => 'b', 'u' => 'data:text/csv,a']),
+        );
+        // Said by hand.
+        self::assertSame(
+            '<a class="b" href="data:text/csv,a" download>x</a>',
+            $this->render('<a class="{{ c }}" href="{{ u|semitexa_safe_url(false, true) }}" download>x</a>', ['c' => 'b', 'u' => 'data:text/csv,a']),
+        );
+        // A media data: URL is never run, not even as a script's src.
+        self::assertSame(
+            '<script src="data:image/png;base64,AAAA"></script>',
+            $this->render('<script src="{{ u }}"></script>', ['u' => 'data:image/png;base64,AAAA']),
+        );
+    }
+
+    #[Test]
+    public function a_tag_spelled_inside_another_tag_leaves_the_element_unknown(): void
+    {
+        // The `>` is inside a's value: a parser opens <object>, and `"` is an attribute.
+        self::assertSame(
+            '<object a="><b c="" data="about:invalid"></object>',
+            $this->render('<object a="><b c="" data="{{ u }}"></object>', ['u' => 'data:text/html,x']),
+        );
+        self::assertSame(
+            '<iframe a="><img c="" src="about:invalid"></iframe>',
+            $this->render('<iframe a="><img c="" src="{{ u }}"></iframe>', ['u' => self::SVG]),
+        );
+        self::assertSame(
+            '<b title="<object data="about:invalid">',
+            $this->render('<b title="<object data="{{ u }}">', ['u' => 'data:text/html,x']),
+        );
+        self::assertSame(
+            '<iframe title="<img" src="about:invalid"></iframe>',
+            $this->render('<iframe title="<img" src="{{ u }}"></iframe>', ['u' => self::SVG]),
+        );
     }
 
     #[Test]

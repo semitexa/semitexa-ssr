@@ -8,9 +8,12 @@ namespace Semitexa\Ssr\Application\Service\Twig;
  * A URL a template prints right after the opener of a URL attribute (href,
  * src, action, formaction, ...) cannot run script: a javascript: or vbscript: URL, or a
  * data: URL of a type a browser could run (HTML, SVG, XML, script), becomes
- * `about:invalid`. Media, plain text, CSV, JSON, PDF and octet-stream data:
- * URLs pass (a download link); SVG passes only where it is displayed, never
- * navigated to (`$media`: the src of an <img>, a poster). Anything else is
+ * `about:invalid`. Image (not SVG), video and audio data: URLs pass anywhere:
+ * a browser never runs them, not even as a script's src. SVG passes only where
+ * it is displayed, never navigated to (`$media`: the src of an <img>, a
+ * poster). Plain text, CSV, JSON, PDF and octet-stream pass only as a link's
+ * target (`$download`: the href of an <a> or <area>), because a classic
+ * <script src> runs a text/plain response. Anything else is
  * returned as it came, a Twig\Markup included, so escaping still applies (or
  * is still skipped for a value already marked safe).
  *
@@ -25,13 +28,16 @@ final class SafeUrl
 
     public const INERT = 'about:invalid';
 
-    /** data: types a browser displays or downloads but never runs. */
-    private const SAFE_DATA = '#^data:(image/(png|gif|jpe?g|webp|avif|bmp|x-icon|vnd\.microsoft\.icon)|video/[a-z0-9.+-]+|audio/[a-z0-9.+-]+|text/(plain|csv)|application/(json|pdf|octet-stream))[;,]#';
+    /** data: types a browser displays but never runs, wherever they are loaded. */
+    private const MEDIA_DATA = '#^data:(image/(png|gif|jpe?g|webp|avif|bmp|x-icon|vnd\.microsoft\.icon)|video/[a-z0-9.+-]+|audio/[a-z0-9.+-]+)[;,]#';
+
+    /** data: types fine to download from a link, but run by a classic <script src>. */
+    private const DOWNLOAD_DATA = '#^data:(text/(plain|csv)|application/(json|pdf|octet-stream))[;,]#';
 
     /** SVG as data: runs script when navigated to or framed, not as an image. */
     private const SVG_DATA = '#^data:image/svg\+xml[;,]#';
 
-    public static function filter(mixed $value, bool $media = false): mixed
+    public static function filter(mixed $value, bool $media = false, bool $download = false): mixed
     {
         if ($value === null || is_bool($value) || is_int($value) || is_float($value)) {
             return $value;
@@ -40,10 +46,10 @@ final class SafeUrl
             return $value;
         }
 
-        return self::isDangerous((string) $value, $media) ? self::INERT : $value;
+        return self::isDangerous((string) $value, $media, $download) ? self::INERT : $value;
     }
 
-    public static function isDangerous(string $url, bool $media = false): bool
+    public static function isDangerous(string $url, bool $media = false, bool $download = false): bool
     {
         // html_entity_decode() skips a numeric reference without its `;` and
         // one naming a C0 control; a browser decodes both (`&#106avascript:`).
@@ -68,8 +74,9 @@ final class SafeUrl
 
         return match ($m[1]) {
             'javascript', 'vbscript' => true,
-            'data' => preg_match(self::SAFE_DATA, $normalized) !== 1
-                && !($media && preg_match(self::SVG_DATA, $normalized) === 1),
+            'data' => preg_match(self::MEDIA_DATA, $normalized) !== 1
+                && !($media && preg_match(self::SVG_DATA, $normalized) === 1)
+                && !($download && preg_match(self::DOWNLOAD_DATA, $normalized) === 1),
             default => false,
         };
     }

@@ -62,9 +62,10 @@ final class UrlAttributeNodeVisitor implements NodeVisitorInterface
 
     /**
      * The same opener with its element in sight: `<name`, whole attributes
-     * (no `>` anywhere, quotes paired), then the URL attribute.
+     * (no `>` anywhere, quotes paired), then the URL attribute. Matched only
+     * against the text from the one `<` after the last `>`.
      */
-    private const ELEMENT = '/<([a-z][a-z0-9:-]*)'
+    private const ELEMENT = '/^<([a-z][a-z0-9:-]*)'
         . '(?:[\s\/]++[^\s"\'>\/=]++(?:\s*+=\s*+(?:"[^">]*+"|\'[^\'>]*+\'|[^\s"\'>]++))?+)*?'
         . '\s++(?:' . self::URL_ATTRIBUTES . ')\s*+=\s*+["\']?+\z/i';
 
@@ -117,22 +118,34 @@ final class UrlAttributeNodeVisitor implements NodeVisitorInterface
             return;
         }
         $attribute = strtolower($m[1]);
-        // null: the text does not show the element this attribute is on.
-        $element = preg_match(self::ELEMENT, $text, $m) === 1 ? strtolower($m[1]) : null;
+        // null: the text does not show the element this attribute is on. It is
+        // ambiguous, and so unknown, when a second `<` follows the last `>`
+        // (`<a <link href=`) or that `>` may sit inside a quoted value: an odd
+        // number of either quote before it (`<object a="><b c="" data=`).
+        $p = strrpos($text, '>');
+        $head = $p === false ? '' : substr($text, 0, $p + 1);
+        $tail = $p === false ? $text : substr($text, $p + 1);
+        $open = strpos($tail, '<');
+        $element = $open !== false && substr_count($tail, '<') === 1
+            && substr_count($head, '"') % 2 === 0 && substr_count($head, "'") % 2 === 0
+            && preg_match(self::ELEMENT, substr($tail, $open), $m) === 1
+            ? strtolower($m[1])
+            : null;
         if ($attribute === 'data' && $element !== null && $element !== 'object') {
             return;
         }
 
-        $print->setNode('expr', $this->wrap($expr, $filter, $this->isMedia($element, $attribute)));
+        $download = $attribute === 'href' && ($element === 'a' || $element === 'area');
+        $print->setNode('expr', $this->wrap($expr, $filter, $this->isMedia($element, $attribute), $download));
     }
 
-    private function wrap(AbstractExpression $expr, TwigFilter $filter, bool $media): AbstractExpression
+    private function wrap(AbstractExpression $expr, TwigFilter $filter, bool $media, bool $download): AbstractExpression
     {
         if ($expr instanceof OperatorEscapeInterface) {
             foreach ($expr->getOperandNamesToEscape() as $name) {
                 $operand = $expr->getNode($name);
                 if ($operand instanceof AbstractExpression) {
-                    $expr->setNode($name, $this->wrap($operand, $filter, $media));
+                    $expr->setNode($name, $this->wrap($operand, $filter, $media, $download));
                 }
             }
 
@@ -142,9 +155,12 @@ final class UrlAttributeNodeVisitor implements NodeVisitorInterface
             return $expr;
         }
 
-        $arguments = $media
-            ? new Nodes([new ConstantExpression(true, $expr->getTemplateLine())])
-            : new EmptyNode();
+        $line = $expr->getTemplateLine();
+        $arguments = match (true) {
+            $download => new Nodes([new ConstantExpression(false, $line), new ConstantExpression(true, $line)]),
+            $media => new Nodes([new ConstantExpression(true, $line)]),
+            default => new EmptyNode(),
+        };
 
         return new FilterExpression($expr, $filter, $arguments, $expr->getTemplateLine());
     }

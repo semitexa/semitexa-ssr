@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Semitexa\Ssr\Application\Service\Twig;
 
 use Twig\Environment;
+use Twig\Error\SyntaxError;
 use Twig\FileExtensionEscapingStrategy;
 use Twig\Node\BlockReferenceNode;
 use Twig\Node\EmptyNode;
@@ -15,6 +16,7 @@ use Twig\Node\Expression\FunctionExpression;
 use Twig\Node\Expression\OperatorEscapeInterface;
 use Twig\Node\Expression\Variable\LocalVariable;
 use Twig\Node\IfNode;
+use Twig\Node\ImportNode;
 use Twig\Node\ModuleNode;
 use Twig\Node\Node;
 use Twig\Node\Nodes;
@@ -47,13 +49,22 @@ use Twig\TwigFunction;
  * is seen, and a `>` or an `href="` inside another attribute's value is that
  * value's text. Where the closing quote is not in the same body as the
  * opening one, each print in the value gets `semitexa_safe_url` instead. Only
- * templates escaped as HTML. Not seen: a macro argument, srcset, or a URL
+ * templates escaped as HTML.
+ *
+ * A template that cannot be read one way does not compile (a SyntaxError with
+ * its line and what to write instead): a value closed inside a nested `{% if %}`
+ * with another quote after it, an `{% import %}` or `{% from %}` inside a
+ * value (rendered apart, its macros would not be seen after it), and what
+ * {@see HtmlAttributeState} refuses. Not seen: a macro argument, srcset, or a URL
  * attribute assembled in PHP; those need the filter by hand.
  */
 final class UrlAttributeNodeVisitor implements NodeVisitorInterface
 {
     /** Attributes whose value is a URL a browser may navigate to or load. */
     private const URL_ATTRIBUTES = ['href', 'src', 'action', 'formaction', 'xlink:href', 'poster', 'cite', 'background', 'ping', 'data'];
+
+    /** `data` is a URL only there ('?': an element the template does not spell out). */
+    private const DATA_ELEMENTS = ['object', '?'];
 
     /** Elements whose src only displays media: an SVG there cannot run script. */
     private const MEDIA_ELEMENTS = ['img', 'source', 'video', 'audio', 'track', 'input'];
@@ -121,7 +132,7 @@ final class UrlAttributeNodeVisitor implements NodeVisitorInterface
         if ($node instanceof TextNode) {
             $text = $node->getAttribute('data');
             if (is_string($text)) {
-                $state->scan($text);
+                $state->scan($text, $node->getTemplateLine());
             }
 
             return;
@@ -151,7 +162,7 @@ final class UrlAttributeNodeVisitor implements NodeVisitorInterface
 
                 return;
             }
-            $state->sawDynamic();
+            $state->sawDynamic($node->getTemplateLine());
 
             return;
         }
@@ -178,7 +189,7 @@ final class UrlAttributeNodeVisitor implements NodeVisitorInterface
             $this->walk($node->getNode('else'), $branch);
         }
         $ends[] = $branch;
-        $state->becomeOneOf($ends);
+        $state->becomeOneOf($ends, $node->getTemplateLine());
     }
 
     private function walkChildren(Node $node, HtmlAttributeState $state): void
@@ -191,7 +202,7 @@ final class UrlAttributeNodeVisitor implements NodeVisitorInterface
         for ($i = 0; $i < $count; $i++) {
             $child = $children[$i][1];
             $this->walk($child, $state);
-            if (!$child instanceof TextNode || $i + 1 >= $count || !$state->atUrlValueStart(self::URL_ATTRIBUTES)) {
+            if (!$child instanceof TextNode || $i + 1 >= $count || !$this->atUrlValueStart($state)) {
                 continue;
             }
             $end = $this->capture($node, $children, $i + 1, $state);
@@ -214,7 +225,8 @@ final class UrlAttributeNodeVisitor implements NodeVisitorInterface
      */
     private function capture(Node $parent, array $children, int $from, HtmlAttributeState $state): ?int
     {
-        if ($this->join === null) {
+        $join = $this->join;
+        if ($join === null) {
             return null;
         }
         $quote = $state->quote;
@@ -237,6 +249,7 @@ final class UrlAttributeNodeVisitor implements NodeVisitorInterface
             $line = $children[$from][1]->getTemplateLine();
             $body = [];
             for ($k = $from; $k < $j; $k++) {
+                $this->refuseInValue($children[$k][1], $quote, $state->attribute);
                 $body[] = $children[$k][1];
             }
             if ($close > 0) {
@@ -247,7 +260,7 @@ final class UrlAttributeNodeVisitor implements NodeVisitorInterface
             $parent->setNode((string) $children[$from][0], new Nodes([
                 new SetNode(true, $value, new Nodes($body, $line), $line),
                 new PrintNode(new FunctionExpression(
-                    $this->join,
+                    $join,
                     new Nodes([new ConstantExpression($media, $line), $value]),
                     $line,
                 ), $line),
@@ -263,16 +276,56 @@ final class UrlAttributeNodeVisitor implements NodeVisitorInterface
         return null;
     }
 
+    /**
+     * What a captured value cannot hold: an import, whose macros would stay in
+     * the capture, and the value's own closing quote in a nested body, which
+     * would put the markup after it into the capture.
+     *
+     * @throws SyntaxError
+     */
+    private function refuseInValue(Node $node, string $quote, string $attribute): void
+    {
+        if ($node instanceof AbstractExpression || $node instanceof SetNode) {
+            return;
+        }
+        if ($node instanceof ImportNode) {
+            throw new SyntaxError(sprintf(
+                'An {%% import %%} or {%% from %%} inside the value of "%s" is not seen after it: the value is rendered apart to be checked. Move it before the tag.',
+                $attribute,
+            ), $node->getTemplateLine());
+        }
+        if ($node instanceof TextNode) {
+            $data = $node->getAttribute('data');
+            if (is_string($data) && ($quote !== '' ? str_contains($data, $quote) : preg_match('/[\s>]/', $data) === 1)) {
+                throw new SyntaxError(sprintf(
+                    'The value of "%s" is closed inside a nested block ({%% if %%}, {%% for %%}, ...) and the template goes on to another closing quote. Open and close the value in the same block: put the block inside the quotes, or the whole attribute inside the block.',
+                    $attribute,
+                ), $node->getTemplateLine());
+            }
+
+            return;
+        }
+        foreach ($node as $child) {
+            $this->refuseInValue($child, $quote, $attribute);
+        }
+    }
+
+    private function atUrlValueStart(HtmlAttributeState $state): bool
+    {
+        return $state->atUrlValueStart(self::URL_ATTRIBUTES)
+            && ($state->attribute !== 'data' || in_array($state->tag, self::DATA_ELEMENTS, true));
+    }
+
     /** A print in a URL value that could not be captured: filtered on its own. */
     private function printAt(PrintNode $node, HtmlAttributeState $state): void
     {
-        if ($this->filter !== null && $state->atUrlValueStart(self::URL_ATTRIBUTES)) {
+        if ($this->filter !== null && $this->atUrlValueStart($state)) {
             $expr = $node->getNode('expr');
             if ($expr instanceof AbstractExpression) {
                 $node->setNode('expr', $this->wrap($expr, $this->filter, $this->isMedia($state->tag, $state->attribute)));
             }
         }
-        $state->sawDynamic();
+        $state->sawDynamic($node->getTemplateLine());
     }
 
     private function wrap(AbstractExpression $expr, TwigFilter $filter, bool $media): AbstractExpression

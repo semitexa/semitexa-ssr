@@ -318,40 +318,166 @@ final class UrlAttributeCannotRunScriptTest extends TestCase
         );
     }
 
-    /** @return iterable<string, array{string, array<string, mixed>}> */
+    /** @return iterable<string, array{string, array<string, mixed>, string}> */
     public static function valuesBuiltWithBlocks(): iterable
     {
         $js = 'javascript:alert(1)';
-        yield 'a print inside an if' => ['<a href="{% if u %}{{ u }}{% endif %}">x</a>', ['u' => $js]];
-        yield 'an if with an else' => ['<a href="{% if u %}{{ u }}{% else %}#{% endif %}">x</a>', ['u' => $js]];
-        yield 'a block' => ['<a href="{% block l %}{{ u }}{% endblock %}">x</a>', ['u' => $js]];
-        yield 'an apply' => ['<a href="{% apply trim %} {{ u }} {% endapply %}">x</a>', ['u' => $js]];
-        yield 'a scheme split across loop turns' => ['<a href="{% for p in ps %}{{ p }}{% endfor %}">x</a>', ['ps' => ['java', 'script:alert(1)']]];
-        yield 'a conditional attribute' => ['<a class="b" {% if u %}href="{{ u }}"{% endif %}>x</a>', ['u' => $js]];
-        yield 'a tag opened in two branches' => ['{% if s %}<a class="s"{% else %}<a{% endif %} href="{{ u }}">x</a>', ['s' => false, 'u' => $js]];
-        yield 'an if that prints nothing first' => ['<a href="{% if abs %}{{ base }}{% endif %}{{ u }}">x</a>', ['abs' => false, 'base' => '', 'u' => $js]];
-        yield 'a set first' => ['<a href="{% set q = 1 %}{{ u }}">x</a>', ['u' => $js]];
-        yield 'an empty print, then a block' => ['<a href="{{ a }}{% if b %}{{ b }}{% endif %}">x</a>', ['a' => '', 'b' => $js]];
-        yield 'a dynamic tag name' => ['<{{ tag }} href="{{ u }}">x</a>', ['tag' => 'a', 'u' => $js]];
-        yield 'after an empty comment' => ['<!--><a href="{{ u }}">x</a>', ['u' => $js]];
-        yield 'after a comment closed with --!>' => ['<!-- a --!><a href="{{ u }}">x</a>', ['u' => $js]];
-        yield 'after a self-closing svg script' => ['<svg><script href="/a.js"/></svg><a href="{{ u }}">x</a>', ['u' => $js]];
-        yield 'inside noscript' => ['<noscript><a href="{{ u }}">x</a></noscript>', ['u' => $js]];
-        yield 'a closing script tag finished by a print' => ['<script>0</scr{{ suffix }}><a href="{{ u }}">x</a>', ['suffix' => 'ipt', 'u' => $js]];
-        yield 'a closing tag named by a print' => ['<style>a{}</{{ t }}><a href="{{ u }}">x</a>', ['t' => 'style', 'u' => $js]];
-        yield 'object data' => ['<object data="{{ u }}"></object>', ['u' => 'data:text/html,<script>alert(1)</script>']];
+        $inert = '<a href="about:invalid">x</a>';
+        yield 'a print inside an if' => ['<a href="{% if u %}{{ u }}{% endif %}">x</a>', ['u' => $js], $inert];
+        yield 'an if with an else' => ['<a href="{% if u %}{{ u }}{% else %}#{% endif %}">x</a>', ['u' => $js], $inert];
+        yield 'a block' => ['<a href="{% block l %}{{ u }}{% endblock %}">x</a>', ['u' => $js], $inert];
+        yield 'an apply' => ['<a href="{% apply trim %} {{ u }} {% endapply %}">x</a>', ['u' => $js], $inert];
+        yield 'a scheme split across loop turns' => ['<a href="{% for p in ps %}{{ p }}{% endfor %}">x</a>', ['ps' => ['java', 'script:alert(1)']], $inert];
+        yield 'a conditional attribute' => ['<a class="b" {% if u %}href="{{ u }}"{% endif %}>x</a>', ['u' => $js], '<a class="b" href="about:invalid">x</a>'];
+        yield 'a tag opened in two branches' => ['{% if s %}<a class="s"{% else %}<a{% endif %} href="{{ u }}">x</a>', ['s' => false, 'u' => $js], $inert];
+        yield 'an if that prints nothing first' => ['<a href="{% if abs %}{{ base }}{% endif %}{{ u }}">x</a>', ['abs' => false, 'base' => '', 'u' => $js], $inert];
+        yield 'a set first' => ['<a href="{% set q = 1 %}{{ u }}">x{{ q }}</a>', ['u' => $js], '<a href="about:invalid">x1</a>'];
+        yield 'an empty print, then a block' => ['<a href="{{ a }}{% if b %}{{ b }}{% endif %}">x</a>', ['a' => '', 'b' => $js], $inert];
+        yield 'a dynamic tag name' => ['<{{ tag }} href="{{ u }}">x</a>', ['tag' => 'a', 'u' => $js], $inert];
+        yield 'after an empty comment' => ['<!--><a href="{{ u }}">x</a>', ['u' => $js], '<!-->' . $inert];
+        yield 'after a comment closed with --!>' => ['<!-- a --!><a href="{{ u }}">x</a>', ['u' => $js], '<!-- a --!>' . $inert];
+        yield 'after a self-closing svg script' => ['<svg><script href="/a.js"/></svg><a href="{{ u }}">x</a>', ['u' => $js], '<svg><script href="/a.js"/></svg>' . $inert];
+        yield 'after a self-closing script in math in svg' => ['<svg><math><style/></math><script/></svg><a href="{{ u }}">x</a>', ['u' => $js], '<svg><math><style/></math><script/></svg>' . $inert];
+        yield 'inside noscript' => ['<noscript><a href="{{ u }}">x</a></noscript>', ['u' => $js], '<noscript>' . $inert . '</noscript>'];
+        yield 'a quote closed in both branches, nothing after' => ['<a href="{{ u }}{% if c %}">x{% else %}">y{% endif %}</a>', ['c' => true, 'u' => $js], $inert];
+        yield 'object data' => ['<object data="{{ u }}"></object>', ['u' => 'data:text/html,<script>alert(1)</script>'], '<object data="about:invalid"></object>'];
+        yield 'data on an element named by a print' => ['<{{ t }} data="{{ u }}"></object>', ['t' => 'object', 'u' => 'data:text/html,<b>'], '<object data="about:invalid"></object>'];
     }
 
     /** @param array<string, mixed> $context */
     #[Test]
     #[DataProvider('valuesBuiltWithBlocks')]
-    public function a_value_built_with_blocks_is_checked_whole(string $source, array $context): void
+    public function a_value_built_with_blocks_is_checked_whole(string $source, array $context, string $expected): void
     {
-        $html = $this->render($source, $context);
+        self::assertSame($expected, $this->render($source, $context));
+    }
 
-        self::assertStringContainsString('about:invalid', $html);
-        self::assertStringNotContainsString('javascript', $html);
-        self::assertStringNotContainsString('text/html', $html);
+    #[Test]
+    public function data_is_a_url_only_on_object(): void
+    {
+        self::assertSame(
+            '<x-preview data="data:text/html,example"></x-preview>',
+            $this->render('<x-preview data="{{ v }}"></x-preview>', ['v' => 'data:text/html,example']),
+        );
+    }
+
+    #[Test]
+    public function branches_that_open_different_elements_get_no_exemption_of_either(): void
+    {
+        $svg = 'data:image/svg+xml;base64,PHN2Zy8+';
+        $source = '{% if e %}<img{% else %}<embed{% endif %} src="{{ u }}">';
+
+        self::assertSame('<embed src="about:invalid">', $this->render($source, ['e' => false, 'u' => $svg]));
+        // The price: the image branch loses its SVG too. A PNG still shows.
+        self::assertSame('<img src="about:invalid">', $this->render($source, ['e' => true, 'u' => $svg]));
+        self::assertSame('<img src="data:image/png;base64,AAAA">', $this->render($source, ['e' => true, 'u' => 'data:image/png;base64,AAAA']));
+        self::assertSame(
+            '<object data="about:invalid"></object>',
+            $this->render('{% if o %}<object{% else %}<div{% endif %} data="{{ u }}"></object>', ['o' => true, 'u' => 'data:text/html,<b>']),
+        );
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function templatesThatDoNotCompile(): iterable
+    {
+        // HTML ignores the slash: the script body would hide the href after it.
+        yield 'a self-closing script in html' => [
+            "<p>a</p>\n<script/>var s='<a href=\"';</script><a href=\"{{ u }}\">x</a>",
+            'Write <script></script> in "%s" at line 2.',
+        ];
+        yield 'a self-closing textarea in html' => [
+            '<textarea/><a href="{{ u }}"></textarea>',
+            'Write <textarea></textarea> in "%s" at line 1.',
+        ];
+        yield 'a self-closing script after the svg closed' => [
+            '<svg><script/></svg><script src="/a.js"/><a href="{{ u }}">x</a>',
+            'Write <script></script> in "%s" at line 1.',
+        ];
+        // Closed or not depends on what the print renders.
+        yield 'a closing script tag a print may finish' => [
+            "<script>\n0\n</scr{{ suffix }}><a href=\"{{ u }}\">x</a>",
+            'Write the closing tag whole (</script>), or keep "</" and the print apart in "%s" at line 3.',
+        ];
+        yield 'a closing tag named by a print' => [
+            '<textarea></{{ t }}><a href="{{ u }}"></textarea>',
+            'Write the closing tag whole (</textarea>), or keep "</" and the print apart in "%s" at line 1.',
+        ];
+        // The macros would be imported into the capture and lost after it.
+        yield 'an import inside the value' => [
+            "{% macro label() %}L{% endmacro %}\n<a href=\"{% import _self as labels %}{{ u }}\">x</a>{{ labels.label() }}",
+            'An {%% import %%} or {%% from %%} inside the value of "href" is not seen after it: the value is rendered apart to be checked. Move it before the tag in "%s" at line 2.',
+        ];
+        yield 'a from inside the value' => [
+            '{% macro label() %}L{% endmacro %}<form action="{% from _self import label %}{{ u }}">{{ label() }}</form>',
+            'inside the value of "action" is not seen after it: the value is rendered apart to be checked. Move it before the tag in "%s" at line 1.',
+        ];
+        // The capture would run on to the quote of title and swallow the markup between.
+        yield 'a value closed in a nested if, with a quote after it' => [
+            '<a href="{{ u }}{% if c %}">yes{% else %}">no{% endif %}</a><p title="tail">x</p>',
+            'Open and close the value in the same block: put the block inside the quotes, or the whole attribute inside the block in "%s" at line 1.',
+        ];
+        // After the if, `{{ u }}` is the value of title in one branch and of href in the other.
+        $fix = 'Write the whole attribute, name and both quotes, in each branch in "%s" at line 2.';
+        yield 'branches inside the values of different attributes' => [
+            "<p>a</p>\n<a {% if c %}title=\"{% else %}href=\"{% endif %}{{ u }}\">x</a>",
+            '(inside title="..."; inside href="...")%A' . $fix,
+        ];
+        yield 'one branch inside a value, the other not' => [
+            "<p>a</p>\n<a class=\"b\" {% if c %}href=\"{{ u }}{% endif %}\">x</a>",
+            '(inside href="..."; between attributes)%A' . $fix,
+        ];
+        yield 'branches inside values with different quotes' => [
+            "<p>a</p>\n<a {% if c %}href=\"{% else %}href='{% endif %}{{ u }}\">x</a>",
+            '(inside href="..."; inside href=\'...\')%A' . $fix,
+        ];
+        yield 'one branch after the equals sign, the other inside the quotes' => [
+            "<p>a</p>\n<a {% if c %}href={% else %}href=\"{% endif %}{{ u }}>x</a>",
+            '(right after href=; inside href="...")%A' . $fix,
+        ];
+        yield 'an attribute name that depends on the branch' => [
+            "<p>a</p>\n<a {% if c %}title{% else %}href{% endif %}=\"{{ u }}\">x</a>",
+            'The attribute name before "=" depends on the branch of an {%% if %%}%AWrite the whole attribute, name and quoted value, in each branch in "%s" at line 2.',
+        ];
+    }
+
+    #[Test]
+    public function branches_between_attributes_may_differ(): void
+    {
+        self::assertSame(
+            '<input disabled class="a" value="x"><a  href="about:invalid">x</a>',
+            $this->render(
+                '<input {% if c %}checked{% else %}disabled{% endif %} class="{% if c %}b{% else %}a{% endif %}" value="{% if c %}{% else %}x{% endif %}">'
+                . '<a {% if c %}hidden{% endif %} href="{{ u }}">x</a>',
+                ['c' => false, 'u' => 'javascript:alert(1)'],
+            ),
+        );
+    }
+
+    #[Test]
+    #[DataProvider('templatesThatDoNotCompile')]
+    public function a_template_that_cannot_be_read_one_way_is_refused_with_the_line_and_the_fix(string $source, string $message): void
+    {
+        try {
+            $html = $this->render($source, ['u' => '/help', 'c' => true, 'suffix' => 'ipt', 't' => 'textarea']);
+        } catch (\Twig\Error\SyntaxError $e) {
+            self::assertStringMatchesFormat('%A' . $message, $e->getMessage());
+
+            return;
+        }
+
+        self::fail('Compiled and rendered: ' . $html);
+    }
+
+    #[Test]
+    public function an_import_before_the_tag_is_seen_after_the_value(): void
+    {
+        self::assertSame(
+            '<a href="/help">x</a>L',
+            $this->render(
+                '{% macro label() %}L{% endmacro %}{% import _self as labels %}<a href="{{ u }}">x</a>{{ labels.label() }}',
+                ['u' => '/help'],
+            ),
+        );
     }
 
     #[Test]

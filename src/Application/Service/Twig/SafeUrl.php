@@ -78,10 +78,20 @@ final class SafeUrl
         // The type is read as a fetch reads it: only tabs and newlines go, and
         // the ends are trimmed. A space inside it (`data:im age/png,...`) makes
         // the type invalid, served as text/plain, so it must not match here.
-        $type = strtolower(trim((string) preg_replace('/[\t\n\r]+/', '', $decoded), "\x00..\x20"));
+        // Both readings must name an allowed type: decoded, as a browser reads
+        // an attribute, and as written, which is what reaches the browser when
+        // the value is escaped (`data:image&sol;png` arrives as that text and a
+        // fetch types it text/plain).
+        return !self::allowedType($decoded, $media, $download)
+            || !self::allowedType($url, $media, $download);
+    }
 
-        return preg_match(self::MEDIA_DATA, $type) !== 1
-            && !($media && preg_match(self::SVG_DATA, $type) === 1)
-            && !($download && preg_match(self::DOWNLOAD_DATA, $type) === 1);
+    private static function allowedType(string $url, bool $media, bool $download): bool
+    {
+        $type = strtolower(trim((string) preg_replace('/[\t\n\r]+/', '', $url), "\x00..\x20"));
+
+        return preg_match(self::MEDIA_DATA, $type) === 1
+            || ($media && preg_match(self::SVG_DATA, $type) === 1)
+            || ($download && preg_match(self::DOWNLOAD_DATA, $type) === 1);
     }
 }

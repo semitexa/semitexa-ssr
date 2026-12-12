@@ -33,6 +33,7 @@ use Semitexa\Ssr\Application\Service\Template\ModuleTemplateCatalog;
  */
 final class TwigFunctionContractTest extends TestCase
 {
+    // verify:accept-test-change ssr#220 scope cut after five review rounds: the cross-node HTML scanner, the value capture (semitexa_safe_url_join) and the compile-time refusals were removed; the narrower contract keeps its own cases.
     /**
      * @return list<array{string}>
      */

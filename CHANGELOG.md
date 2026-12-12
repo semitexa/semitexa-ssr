@@ -12,7 +12,7 @@ next release tag. This file is machine-read by `update:changelog` and the OS
   - Passing as before: media, plain-text, CSV, JSON, PDF and octet-stream `data:` URLs, so a download link keeps working. An SVG `data:` URL passes only in an image-like `src` (`<img>`, `<source>`, `<video>`, `<audio>`, `<track>`, `<input>`), in `poster` and in a `<link>` `href`. It passes in neither when `{% if %}` branches open different elements before the attribute.
   - Untouched: a value that starts with the template's own text (`href="/users/{{ id }}"`), `href="` in ordinary text, and non-HTML templates. A macro argument or a URL assembled in PHP needs `|semitexa_safe_url` by hand. The new template function `semitexa_safe_url_join` is what the check compiles to.
   - A template the check cannot read one way no longer compiles. The error names the line and what to write instead. That covers:
-    - a self-closing `<script/>`, `<style/>`, `<textarea/>`, `<title/>` or `<iframe/>` outside `<svg>`/`<math>`;
+    - a self-closing `<script/>`, `<style/>`, `<textarea/>`, `<title/>` or `<iframe/>`, also inside `<svg>` (HTML ignores the slash, also under a `<foreignObject>`); write `<script></script>`;
     - a print right after `</` in a raw-text body (`</scr{{ x }}>`);
     - an `{% import %}` or `{% from %}` inside a URL value;
     - a URL value closed inside a nested `{% if %}` with another quote after it;

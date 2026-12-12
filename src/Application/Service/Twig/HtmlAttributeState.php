@@ -40,7 +40,7 @@ final class HtmlAttributeState
     /** Elements whose body is text up to their own closing tag. */
     private const RAW_TEXT = ['script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'plaintext'];
 
-    /** Elements whose content is foreign: there, and only there, `<script/>` is empty. */
+    /** Elements whose content is foreign (SVG, MathML). */
     private const FOREIGN = ['svg', 'math'];
 
     /** The element of the tag being read, lowercase; '' for a closing tag, '?' when unknown. */
@@ -232,15 +232,15 @@ final class HtmlAttributeState
 
             return;
         }
-        // `<script/>` is empty in SVG and MathML. In HTML the slash is
-        // ignored and a body follows; which of the two a block or an include
-        // is rendered into, its own text does not say.
-        if ($this->foreign === 0) {
-            throw new SyntaxError(sprintf(
-                'A self-closing <%1$s/> outside <svg> or <math> is not empty: HTML ignores the slash and reads what follows as the %1$s body. Write <%1$s></%1$s>.',
-                $this->tag,
-            ), $line > 0 ? $line : -1);
-        }
+        // `<script/>` is empty in SVG and MathML, but HTML ignores the slash
+        // and a body follows, also inside <svg> under a <foreignObject>,
+        // <desc> or <title> (HTML integration points), and a block or an
+        // include does not say which one it is rendered into. Refused
+        // everywhere rather than told apart.
+        throw new SyntaxError(sprintf(
+            'A self-closing <%1$s/> is not empty in HTML: the slash is ignored and what follows is read as the %1$s body (in <svg> too, under <foreignObject>, <desc> or <title>). Write <%1$s></%1$s>.',
+            $this->tag,
+        ), $line > 0 ? $line : -1);
     }
 
     /**

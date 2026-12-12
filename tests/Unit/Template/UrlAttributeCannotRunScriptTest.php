@@ -336,8 +336,6 @@ final class UrlAttributeCannotRunScriptTest extends TestCase
         yield 'a dynamic tag name' => ['<{{ tag }} href="{{ u }}">x</a>', ['tag' => 'a', 'u' => $js], $inert];
         yield 'after an empty comment' => ['<!--><a href="{{ u }}">x</a>', ['u' => $js], '<!-->' . $inert];
         yield 'after a comment closed with --!>' => ['<!-- a --!><a href="{{ u }}">x</a>', ['u' => $js], '<!-- a --!>' . $inert];
-        yield 'after a self-closing svg script' => ['<svg><script href="/a.js"/></svg><a href="{{ u }}">x</a>', ['u' => $js], '<svg><script href="/a.js"/></svg>' . $inert];
-        yield 'after a self-closing script in math in svg' => ['<svg><math><style/></math><script/></svg><a href="{{ u }}">x</a>', ['u' => $js], '<svg><math><style/></math><script/></svg>' . $inert];
         yield 'inside noscript' => ['<noscript><a href="{{ u }}">x</a></noscript>', ['u' => $js], '<noscript>' . $inert . '</noscript>'];
         yield 'a quote closed in both branches, nothing after' => ['<a href="{{ u }}{% if c %}">x{% else %}">y{% endif %}</a>', ['c' => true, 'u' => $js], $inert];
         yield 'object data' => ['<object data="{{ u }}"></object>', ['u' => 'data:text/html,<script>alert(1)</script>'], '<object data="about:invalid"></object>'];
@@ -388,6 +386,16 @@ final class UrlAttributeCannotRunScriptTest extends TestCase
         yield 'a self-closing textarea in html' => [
             '<textarea/><a href="{{ u }}"></textarea>',
             'Write <textarea></textarea> in "%s" at line 1.',
+        ];
+        // Inside <svg> the slash is honoured, except under an HTML integration
+        // point: refused everywhere rather than told apart.
+        yield 'a self-closing script under a foreignObject' => [
+            "<svg><foreignObject><script/>var s='<a href=\"';</script><a href=\"{{ u }}\">x</a></foreignObject></svg>",
+            'Write <script></script> in "%s" at line 1.',
+        ];
+        yield 'a self-closing script in svg' => [
+            '<svg><script href="/a.js"/></svg><a href="{{ u }}">x</a>',
+            'Write <script></script> in "%s" at line 1.',
         ];
         yield 'a self-closing script after the svg closed' => [
             '<svg><script/></svg><script src="/a.js"/><a href="{{ u }}">x</a>',

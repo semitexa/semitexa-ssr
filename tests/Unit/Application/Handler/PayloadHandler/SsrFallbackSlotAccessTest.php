@@ -29,6 +29,7 @@ use Semitexa\Ssr\Application\Service\Async\AsyncResourceSseServer;
 use Semitexa\Ssr\Application\Service\DataProviderRegistry;
 use Semitexa\Ssr\Application\Service\DeferredBlockOrchestrator;
 use Semitexa\Ssr\Application\Service\DeferredSlotAccessGate;
+use Semitexa\Ssr\Application\Service\HugNotFound;
 use Semitexa\Ssr\Application\Service\Isomorphic\DeferredBindCookie;
 use Semitexa\Ssr\Application\Service\Isomorphic\DeferredRequestRegistry;
 use Semitexa\Ssr\Application\Service\KissVisitor;
@@ -86,6 +87,9 @@ final class SsrFallbackSlotAccessTest extends TestCase
     private mixed $providers = [];
 
     private ?object $catalog = null;
+
+    /** The last answer of ask(), for its headers. */
+    private ?ResourceResponse $answer = null;
 
     protected function setUp(): void
     {
@@ -215,6 +219,52 @@ final class SsrFallbackSlotAccessTest extends TestCase
         // The same browser after signing out, inside the request's lifetime.
         $this->expectException(AuthenticationRequiredException::class);
         $this->ask(self::PROTECTED_PAGE, 'owner_orders', 'dr_live', $bound);
+    }
+
+    /** The answer is HTML put together for a query string: no browser may read it as anything else. */
+    #[Test]
+    public function the_fallback_answer_forbids_content_sniffing(): void
+    {
+        $this->ask(self::PUBLIC_PAGE, 'open_news', '');
+
+        self::assertSame('nosniff', $this->answer?->getHeaders()['X-Content-Type-Options'] ?? null);
+    }
+
+    /** Measured 12.12: the JSON 404 repeated `<img src=x onerror=alert(1)>` from the query string. */
+    #[Test]
+    public function a_handle_that_is_not_an_identifier_is_not_repeated_in_the_404(): void
+    {
+        try {
+            $this->ask('<img src=x onerror=alert(1)>', 'open_news', '');
+            self::fail('an unknown handle was answered');
+        } catch (NotFoundException $e) {
+            self::assertStringContainsString('Page handle', $e->getMessage());
+            self::assertStringNotContainsString('<img', $e->getMessage());
+        }
+    }
+
+    /**
+     * `$` alone matches before a final newline. The handle is trimmed before it
+     * is asked; a deferred request id is not, and reaches the 404 as given.
+     */
+    #[Test]
+    public function a_name_with_a_trailing_newline_is_not_an_identifier(): void
+    {
+        self::assertStringContainsString('(not an identifier)', HugNotFound::of('Deferred request', "abc\n")->getMessage());
+        self::assertStringContainsString('(not an identifier)', HugNotFound::of('Deferred request', str_repeat('a', 128) . "\n")->getMessage());
+        self::assertStringContainsString(str_repeat('a', 128), HugNotFound::of('Deferred request', str_repeat('a', 128))->getMessage());
+    }
+
+    #[Test]
+    public function a_slot_name_that_is_not_an_identifier_is_not_repeated_in_the_404(): void
+    {
+        try {
+            $this->ask(self::PUBLIC_PAGE, 'open_news,zz<b>', '');
+            self::fail('an unknown slot was answered');
+        } catch (NotFoundException $e) {
+            self::assertStringContainsString('Deferred slot', $e->getMessage());
+            self::assertStringNotContainsString('<b>', $e->getMessage());
+        }
     }
 
     #[Test]
@@ -354,8 +404,9 @@ final class SsrFallbackSlotAccessTest extends TestCase
         (new \ReflectionProperty(SsrFallbackHandler::class, 'access'))->setValue($handler, $gate);
         (new \ReflectionProperty(SsrFallbackHandler::class, 'request'))->setValue($handler, $this->request('/__semitexa_hug', $cookies));
 
+        $this->answer = $handler->handle($payload, new ResourceResponse());
         /** @var array<string, string> $rendered */
-        $rendered = $handler->handle($payload, new ResourceResponse())->getContext();
+        $rendered = $this->answer->getContext();
 
         return $rendered;
     }

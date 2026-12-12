@@ -15,6 +15,7 @@ use Semitexa\Ssr\Application\Payload\Request\SsrFallbackPayload;
 use Semitexa\Ssr\Application\Service\DeferredBlockOrchestrator;
 use Semitexa\Ssr\Application\Service\DeferredComponentFallbackRenderer;
 use Semitexa\Ssr\Application\Service\DeferredSlotAccessGate;
+use Semitexa\Ssr\Application\Service\HugNotFound;
 use Semitexa\Ssr\Application\Service\Isomorphic\DeferredBindCookie;
 use Semitexa\Ssr\Application\Service\Isomorphic\DeferredRequestRegistry;
 
@@ -39,7 +40,7 @@ final class SsrFallbackHandler implements TypedHandlerInterface
         if ($instanceIds !== []) {
             $resource->setContext($this->renderComponents($payload, $instanceIds));
 
-            return $resource;
+            return self::nosniff($resource);
         }
 
         $handle = trim($payload->getHandle());
@@ -58,7 +59,7 @@ final class SsrFallbackHandler implements TypedHandlerInterface
                 $bindToken = DeferredBindCookie::tokenIn($this->request->cookies, $requestId);
                 if ($bindToken === '' || !hash_equals($entry->bindToken, $bindToken)
                     || strcasecmp($entry->pageHandle, $handle) !== 0) {
-                    throw new NotFoundException('Deferred request', $requestId);
+                    throw HugNotFound::of('Deferred request', $requestId);
                 }
                 $pageContext = $entry->pageContext;
                 $served = true;
@@ -76,13 +77,13 @@ final class SsrFallbackHandler implements TypedHandlerInterface
         $invalid = array_diff($slotNames, $registeredIds);
 
         if ($invalid !== []) {
-            throw new NotFoundException('Deferred slot', implode(', ', $invalid));
+            throw HugNotFound::of('Deferred slot', array_values($invalid));
         }
 
         $rendered = $this->orchestrator->renderDeferredBlocksSync($handle, $slotNames, $pageContext);
         $resource->setContext($rendered);
 
-        return $resource;
+        return self::nosniff($resource);
     }
 
     /**
@@ -99,11 +100,11 @@ final class SsrFallbackHandler implements TypedHandlerInterface
         $requestId = $payload->getDeferredRequestId();
         $entry = $requestId === '' ? null : DeferredRequestRegistry::consume($requestId);
         if ($entry === null) {
-            throw new NotFoundException('Deferred request', $requestId === '' ? '(empty)' : $requestId);
+            throw HugNotFound::of('Deferred request', $requestId === '' ? [] : $requestId);
         }
         $bindToken = DeferredBindCookie::tokenIn($this->request->cookies, $requestId);
         if ($bindToken === '' || !hash_equals($entry->bindToken, $bindToken)) {
-            throw new NotFoundException('Deferred request', $requestId);
+            throw HugNotFound::of('Deferred request', $requestId);
         }
 
         $recorded = [];
@@ -115,13 +116,21 @@ final class SsrFallbackHandler implements TypedHandlerInterface
         }
         $invalid = array_diff($instanceIds, array_keys($recorded));
         if ($invalid !== []) {
-            throw new NotFoundException('Deferred component', implode(', ', $invalid));
+            throw HugNotFound::of('Deferred component', array_values($invalid));
         }
 
         return $this->components->render(
             array_map(static fn (string $id): array => $recorded[$id], $instanceIds),
             $entry->pageContext,
         );
+    }
+
+    /** HTML assembled from a query string: no browser may read it as anything else. */
+    private static function nosniff(ResourceResponse $resource): ResourceResponse
+    {
+        $resource->setHeader('X-Content-Type-Options', 'nosniff');
+
+        return $resource;
     }
 
     /** @return list<string> */

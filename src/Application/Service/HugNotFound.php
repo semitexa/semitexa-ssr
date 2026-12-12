@@ -14,7 +14,7 @@ use Semitexa\Core\Exception\NotFoundException;
  */
 final class HugNotFound
 {
-    private const IDENTIFIER = '/^[A-Za-z0-9][A-Za-z0-9_.:\/-]{0,127}$/';
+    private const IDENTIFIER = '/^[A-Za-z0-9][A-Za-z0-9_.:\/-]{0,127}$/D';
 
     /** @param string|list<string> $asked */
     public static function of(string $entity, string|array $asked): NotFoundException

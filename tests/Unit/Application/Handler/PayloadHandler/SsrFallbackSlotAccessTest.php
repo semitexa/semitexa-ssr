@@ -29,6 +29,7 @@ use Semitexa\Ssr\Application\Service\Async\AsyncResourceSseServer;
 use Semitexa\Ssr\Application\Service\DataProviderRegistry;
 use Semitexa\Ssr\Application\Service\DeferredBlockOrchestrator;
 use Semitexa\Ssr\Application\Service\DeferredSlotAccessGate;
+use Semitexa\Ssr\Application\Service\HugNotFound;
 use Semitexa\Ssr\Application\Service\Isomorphic\DeferredBindCookie;
 use Semitexa\Ssr\Application\Service\Isomorphic\DeferredRequestRegistry;
 use Semitexa\Ssr\Application\Service\KissVisitor;
@@ -240,6 +241,18 @@ final class SsrFallbackSlotAccessTest extends TestCase
             self::assertStringContainsString('Page handle', $e->getMessage());
             self::assertStringNotContainsString('<img', $e->getMessage());
         }
+    }
+
+    /**
+     * `$` alone matches before a final newline. The handle is trimmed before it
+     * is asked; a deferred request id is not, and reaches the 404 as given.
+     */
+    #[Test]
+    public function a_name_with_a_trailing_newline_is_not_an_identifier(): void
+    {
+        self::assertStringContainsString('(not an identifier)', HugNotFound::of('Deferred request', "abc\n")->getMessage());
+        self::assertStringContainsString('(not an identifier)', HugNotFound::of('Deferred request', str_repeat('a', 128) . "\n")->getMessage());
+        self::assertStringContainsString(str_repeat('a', 128), HugNotFound::of('Deferred request', str_repeat('a', 128))->getMessage());
     }
 
     #[Test]

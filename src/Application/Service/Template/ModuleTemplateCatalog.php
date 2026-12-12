@@ -275,6 +275,11 @@ final class ModuleTemplateCatalog
             [\Semitexa\Ssr\Application\Service\Twig\SafeUrl::class, 'filter'],
             ['preserves_safety' => ['html', 'html_attr', 'js', 'css', 'url', 'all']],
         ));
+        $twig->addFunction(new TwigFunction(
+            \Semitexa\Ssr\Application\Service\Twig\SafeUrl::JOIN,
+            [\Semitexa\Ssr\Application\Service\Twig\SafeUrl::class, 'join'],
+            ['is_safe' => ['html'], 'is_variadic' => true],
+        ));
         $twig->addNodeVisitor(new \Semitexa\Ssr\Application\Service\Twig\UrlAttributeNodeVisitor());
 
         $this->twig = $twig;

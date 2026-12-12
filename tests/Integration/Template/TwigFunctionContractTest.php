@@ -50,6 +50,8 @@ final class TwigFunctionContractTest extends TestCase
                 'page_title',
                 'meta',
                 'semantic_head',
+                // a URL attribute value checked whole (UrlAttributeNodeVisitor emits it)
+                'semitexa_safe_url_join',
                 // assets
                 'asset',
                 'asset_head',

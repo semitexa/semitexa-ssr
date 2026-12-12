@@ -71,7 +71,6 @@ final class UrlAttributeCannotRunScriptTest extends TestCase
         yield 'vbscript' => ['vbscript:msgbox(1)'];
         yield 'html document as data' => ['data:text/html,<script>alert(1)</script>'];
         yield 'svg as data' => ['data:image/svg+xml,<svg onload=alert(1)>'];
-        yield 'entity-encoded colon' => ['javascript&#x3A;alert(1)'];
     }
 
     #[Test]
@@ -93,6 +92,17 @@ final class UrlAttributeCannotRunScriptTest extends TestCase
 
         self::assertStringNotContainsString('javascript', $html);
         self::assertSame(3, substr_count($html, 'about:invalid'));
+    }
+
+    #[Test]
+    public function an_entity_in_a_plain_value_is_escaped_and_stays_text(): void
+    {
+        // Escaped to &amp;#x3A;: the browser reads the characters "&#x3A;",
+        // not a colon, so the value has no scheme and runs nothing.
+        self::assertSame(
+            '<a href="javascript&amp;#x3A;alert(1)">x</a>',
+            $this->render('<a href="{{ link }}">x</a>', ['link' => 'javascript&#x3A;alert(1)']),
+        );
     }
 
     #[Test]
@@ -206,6 +216,49 @@ final class UrlAttributeCannotRunScriptTest extends TestCase
         $this->twig->setLoader(new \Twig\Loader\ArrayLoader(['config.js.twig' => 'var src = "{{ u }}";']));
 
         self::assertSame('var src = "javascript\\u003Aalert\\u00281\\u0029";', $this->twig->render('config.js.twig', ['u' => 'javascript:alert(1)']));
+    }
+
+    #[Test]
+    public function the_value_is_checked_whole_across_adjacent_prints(): void
+    {
+        // An empty first print, and a scheme split across prints or around
+        // the template's own colon: each part alone looks harmless.
+        self::assertSame('<a href="about:invalid">x</a>', $this->render('<a href="{{ a }}{{ b }}">x</a>', ['a' => '', 'b' => 'javascript:alert(1)']));
+        self::assertSame('<a href="about:invalid">x</a>', $this->render('<a href="{{ a }}{{ b }}">x</a>', ['a' => 'java', 'b' => 'script:alert(1)']));
+        self::assertSame('<a href="about:invalid">x</a>', $this->render('<a href="{{ s }}:{{ r }}">x</a>', ['s' => 'javascript', 'r' => 'alert(1)']));
+        self::assertSame(
+            '<a href="https://example.com/a?b=1&amp;c=2" class="k">x</a>',
+            $this->render('<a href="{{ base }}/{{ path }}" class="k">x</a>', ['base' => 'https://example.com', 'path' => 'a?b=1&c=2']),
+        );
+    }
+
+    #[Test]
+    public function href_in_a_paragraphs_text_is_not_an_attribute(): void
+    {
+        self::assertSame(
+            '<p>Use href="javascript:alert(1)" here.</p>',
+            $this->render('<p>Use href="{{ label }}" here.</p>', ['label' => 'javascript:alert(1)']),
+        );
+    }
+
+    #[Test]
+    public function a_dynamic_attribute_before_src_keeps_the_element(): void
+    {
+        $svg = 'data:image/svg+xml;base64,PHN2Zy8+';
+
+        self::assertSame(
+            '<img alt="Logo" src="' . $svg . '">',
+            $this->render('<img alt="{{ alt }}" src="{{ u }}">', ['alt' => 'Logo', 'u' => $svg]),
+        );
+    }
+
+    #[Test]
+    public function a_value_with_a_block_inside_still_gets_the_first_print_checked(): void
+    {
+        self::assertSame(
+            '<a href="about:invalid">x</a>',
+            $this->render('<a href="{{ u }}{% if false %}?x{% endif %}">x</a>', ['u' => 'javascript:alert(1)']),
+        );
     }
 
     #[Test]

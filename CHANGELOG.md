@@ -5,6 +5,11 @@ Changes to `semitexa/ssr` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
+## Unreleased
+
+### Security
+- A value a template prints at the start of a URL attribute (`href`, `src`, `action`, `formaction`, `xlink:href`, `poster`, `cite`, `background`, `ping`) cannot carry a script URL: `javascript:`, `vbscript:` and a `data:` URL a browser could run (HTML, SVG, XML, script) render as `about:invalid`. Media, plain-text, CSV, JSON, PDF and octet-stream `data:` URLs pass, so a download link keeps working; an SVG `data:` URL passes only in the `src` of `<img>`, `<source>`, `<video>`, `<audio>`, `<track>`, `<input>`, in `poster` and in a `<link>` `href` (an icon). Autoescape kept a value inside the attribute, but `javascript:` needs no quote, so a user-supplied link printed into `href` ran script on click. A print after a fixed prefix (`href="/users/{{ id }}"`) and a literal branch of a ternary are left alone, and only HTML templates are touched. Where the print cannot be seen (inside an `{% if %}`, `{% block %}` or `{% apply %}` within the attribute, `srcset`, `<object data>`), use `|semitexa_safe_url` by hand. Compiled templates move to `var/cache/twig/autoescape-name-safe-url`. Needs `twig/twig` 3.17 or later.
+
 ## 2026.12.11.2245 — 2026-12-11
 
 ### Fixed

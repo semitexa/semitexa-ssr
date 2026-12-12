@@ -1,0 +1,234 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Ssr\Tests\Unit\Template;
+
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\TestCase;
+use Semitexa\Core\Discovery\ClassDiscovery;
+use Semitexa\Core\ModuleRegistry;
+use Semitexa\Ssr\Application\Service\Extension\TwigExtensionCatalog;
+use Semitexa\Ssr\Application\Service\Extension\TwigExtensionRegistry;
+use Semitexa\Ssr\Application\Service\Template\ModuleTemplateCatalog;
+use Semitexa\Ssr\Application\Service\Twig\SafeUrl;
+use Twig\Environment as TwigEnvironment;
+use Twig\Markup;
+
+/**
+ * A value a page prints into href, src or action cannot carry a javascript:
+ * URL. Autoescape keeps a value inside the attribute, but `javascript:...`
+ * needs no quote: a profile link or a return-to parameter printed into href
+ * ran script on click (idea-twig-url-attribute-refuses-script-scheme).
+ */
+final class UrlAttributeCannotRunScriptTest extends TestCase
+{
+    private ?TwigExtensionCatalog $extensionsBefore = null;
+
+    private TwigEnvironment $twig;
+
+    protected function setUp(): void
+    {
+        $this->extensionsBefore = TwigExtensionRegistry::getCatalog();
+        $discovery = new class () extends ClassDiscovery {
+            public function __construct()
+            {
+            }
+
+            public function initialize(): void
+            {
+            }
+
+            public function findClassesWithAttribute(string $attributeClass): array
+            {
+                return [];
+            }
+        };
+        $extensions = new TwigExtensionCatalog();
+        $extensions->setClassDiscovery($discovery);
+        TwigExtensionRegistry::setCatalog($extensions);
+
+        $catalog = new ModuleTemplateCatalog();
+        $catalog->setModuleRegistry(new ModuleRegistry());
+        $this->twig = $catalog->getTwig();
+        // Compile every case afresh: a template compiled by another version of
+        // the visitor must not answer for this one.
+        $this->twig->setCache(false);
+    }
+
+    protected function tearDown(): void
+    {
+        TwigExtensionRegistry::setCatalog($this->extensionsBefore);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function scriptUrls(): iterable
+    {
+        yield 'javascript' => ['javascript:alert(1)'];
+        yield 'upper case' => ['JavaScript:alert(1)'];
+        yield 'leading space and tab inside' => [" \tjava\tscript:alert(1)"];
+        yield 'vbscript' => ['vbscript:msgbox(1)'];
+        yield 'html document as data' => ['data:text/html,<script>alert(1)</script>'];
+        yield 'svg as data' => ['data:image/svg+xml,<svg onload=alert(1)>'];
+        yield 'entity-encoded colon' => ['javascript&#x3A;alert(1)'];
+    }
+
+    #[Test]
+    #[DataProvider('scriptUrls')]
+    public function a_script_url_at_the_start_of_href_renders_inert(string $url): void
+    {
+        $html = $this->render('<a href="{{ link }}">x</a>', ['link' => $url]);
+
+        self::assertSame('<a href="about:invalid">x</a>', $html);
+    }
+
+    #[Test]
+    public function every_url_attribute_and_quote_style_is_covered(): void
+    {
+        $html = $this->render(
+            "<img src='{{ u }}'><form action={{ u }}><button formaction=\"{{ u }}\"></button></form>",
+            ['u' => 'javascript:alert(1)'],
+        );
+
+        self::assertStringNotContainsString('javascript', $html);
+        self::assertSame(3, substr_count($html, 'about:invalid'));
+    }
+
+    #[Test]
+    public function an_already_escaped_script_url_is_caught_too(): void
+    {
+        $html = $this->render('<a href="{{ link|e(\'html_attr\') }}">x</a>', ['link' => 'javascript:alert(1)']);
+
+        self::assertSame('<a href="about:invalid">x</a>', $html);
+    }
+
+    #[Test]
+    public function an_ordinary_url_is_printed_and_escaped_as_before(): void
+    {
+        self::assertSame(
+            '<a href="https://example.com/?a=1&amp;b=&quot;2&quot;">x</a>',
+            $this->render('<a href="{{ link }}">x</a>', ['link' => 'https://example.com/?a=1&b="2"']),
+        );
+        self::assertSame('<a href="/users/7">x</a>', $this->render('<a href="{{ link }}">x</a>', ['link' => '/users/7']));
+        self::assertSame(
+            '<img src="data:image/png;base64,AAAA">',
+            $this->render('<img src="{{ u }}">', ['u' => 'data:image/png;base64,AAAA']),
+        );
+    }
+
+    #[Test]
+    public function a_value_marked_safe_is_not_escaped_twice(): void
+    {
+        self::assertSame(
+            '<a href="/a?x=1&amp;y=2">x</a>',
+            $this->render('<a href="{{ link }}">x</a>', ['link' => new Markup('/a?x=1&amp;y=2', 'UTF-8')]),
+        );
+    }
+
+    #[Test]
+    public function a_print_after_a_fixed_prefix_or_outside_a_url_attribute_is_left_alone(): void
+    {
+        // The prefix already sets the scheme; title is not a URL.
+        self::assertSame(
+            '<a href="/go/javascript:x" title="javascript:x">x</a>',
+            $this->render('<a href="/go/{{ v }}" title="{{ v }}">x</a>', ['v' => 'javascript:x']),
+        );
+    }
+
+    #[Test]
+    public function the_filter_by_hand_works_where_the_visitor_cannot_see(): void
+    {
+        self::assertSame(
+            '<a href="about:invalid">x</a>',
+            $this->render('<a href="{% if true %}{{ link|semitexa_safe_url }}{% endif %}">x</a>', ['link' => 'javascript:alert(1)']),
+        );
+        self::assertSame(SafeUrl::INERT, SafeUrl::filter('javascript:alert(1)'));
+    }
+
+    #[Test]
+    public function whitespace_after_the_quote_does_not_hide_the_value(): void
+    {
+        $html = $this->render("<a href=\" {{ u }}\">x</a><a href=\"\n    {{ u }}\n\">y</a>", ['u' => 'javascript:alert(1)']);
+
+        self::assertStringNotContainsString('javascript', $html);
+        self::assertSame(2, substr_count($html, 'about:invalid'));
+    }
+
+    #[Test]
+    public function an_svg_shows_in_an_image_but_is_not_a_link(): void
+    {
+        $svg = 'data:image/svg+xml;base64,PHN2Zy8+';
+
+        self::assertSame('<img alt="" src="' . $svg . '">', $this->render('<img alt="" src="{{ u }}">', ['u' => $svg]));
+        self::assertSame('<a href="about:invalid">x</a>', $this->render('<a href="{{ u }}">x</a>', ['u' => $svg]));
+        self::assertSame('<iframe src="about:invalid"></iframe>', $this->render('<iframe src="{{ u }}"></iframe>', ['u' => $svg]));
+        self::assertSame('<link rel="icon" href="' . $svg . '">', $this->render('<link rel="icon" href="{{ u }}">', ['u' => $svg]));
+    }
+
+    #[Test]
+    public function a_data_download_link_keeps_its_url(): void
+    {
+        self::assertSame(
+            '<a href="data:text/csv;charset=utf-8,a%2Cb" download>x</a>',
+            $this->render('<a href="{{ u }}" download>x</a>', ['u' => 'data:text/csv;charset=utf-8,a%2Cb']),
+        );
+    }
+
+    #[Test]
+    public function a_literal_branch_of_a_ternary_is_not_escaped_twice(): void
+    {
+        self::assertSame(
+            '<a href="/a?x=1&amp;y=2">x</a>',
+            $this->render('<a href="{{ c ? "/a?x=1&amp;y=2" : u }}">x</a>', ['c' => true, 'u' => '/b']),
+        );
+        self::assertSame(
+            '<a href="about:invalid">x</a>',
+            $this->render('<a href="{{ c ? "/a" : u }}">x</a>', ['c' => false, 'u' => 'javascript:alert(1)']),
+        );
+    }
+
+    #[Test]
+    public function a_reference_without_its_semicolon_in_a_safe_value_is_caught(): void
+    {
+        foreach (['javascript&#58alert(1)', 'java&#10script:alert(1)', '&#106avascript:alert(1)', '&#1;javascript:alert(1)'] as $url) {
+            self::assertSame(
+                '<a href="about:invalid">x</a>',
+                $this->render('<a href="{{ u }}">x</a>', ['u' => new Markup($url, 'UTF-8')]),
+                $url,
+            );
+        }
+    }
+
+    #[Test]
+    public function a_template_that_is_not_html_is_left_alone(): void
+    {
+        $this->twig->setLoader(new \Twig\Loader\ArrayLoader(['config.js.twig' => 'var src = "{{ u }}";']));
+
+        self::assertSame('var src = "javascript\\u003Aalert\\u00281\\u0029";', $this->twig->render('config.js.twig', ['u' => 'javascript:alert(1)']));
+    }
+
+    #[Test]
+    public function compiling_raises_no_deprecation(): void
+    {
+        $deprecations = [];
+        set_error_handler(static function (int $no, string $message) use (&$deprecations): bool {
+            $deprecations[] = $message;
+
+            return true;
+        }, E_USER_DEPRECATED);
+        try {
+            $this->render('<a href="{{ u }}">x</a><img src="{{ u }}">', ['u' => '/x']);
+        } finally {
+            restore_error_handler();
+        }
+
+        self::assertSame([], $deprecations);
+    }
+
+    /** @param array<string, mixed> $context */
+    private function render(string $source, array $context): string
+    {
+        return $this->twig->createTemplate($source)->render($context);
+    }
+}

@@ -29,7 +29,7 @@ final class HtmlAttributeState
     private const RAW = 7;
 
     /** Elements whose body is text up to their own closing tag. */
-    private const RAW_TEXT = ['script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript', 'plaintext'];
+    private const RAW_TEXT = ['script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'plaintext'];
 
     /** The element of the tag being read, lowercase; '' for a closing tag. */
     public string $tag = '';
@@ -45,12 +45,19 @@ final class HtmlAttributeState
     /** The raw-text element whose body is being read. */
     private string $rawTag = '';
 
-    /** Whether the value has anything but whitespace so far. */
+    /** Whether the value has the template's own text (not whitespace) so far. */
     private bool $valueStarted = false;
+
+    /** The text ended on `<`: a print there is a tag's name. */
+    private bool $openBracket = false;
+
+    /** The tag being read has a `/` before its `>`. */
+    private bool $selfClosing = false;
 
     public function scan(string $text): void
     {
         $length = strlen($text);
+        $this->openBracket = false;
         for ($i = 0; $i < $length; $i++) {
             $c = $text[$i];
             switch ($this->state) {
@@ -58,11 +65,16 @@ final class HtmlAttributeState
                     if ($c !== '<') {
                         break;
                     }
-                    if (substr($text, $i, 4) === '<!--') {
-                        $this->state = self::COMMENT;
-                        $i += 3;
+                    if ($i === $length - 1) {
+                        $this->openBracket = true;
+                    } elseif (substr($text, $i, 4) === '<!--') {
+                        // `<!-->` and `<!--->` are whole (empty) comments.
+                        $empty = preg_match('/\G<!---?>/', $text, $m, 0, $i) === 1;
+                        $this->state = $empty ? self::OUT : self::COMMENT;
+                        $i += $empty ? strlen($m[0]) - 1 : 3;
                     } elseif (preg_match('/\G<([a-zA-Z][a-zA-Z0-9-]*)/', $text, $m, 0, $i) === 1) {
                         $this->tag = strtolower($m[1]);
+                        $this->selfClosing = false;
                         $this->state = self::TAG;
                         $i += strlen($m[0]) - 1;
                     } elseif (($text[$i + 1] ?? '') === '/') {
@@ -81,9 +93,9 @@ final class HtmlAttributeState
                     }
                     break;
                 case self::COMMENT:
-                    if (substr($text, $i, 3) === '-->') {
+                    if (preg_match('/\G--!?>/', $text, $m, 0, $i) === 1) {
                         $this->state = self::OUT;
-                        $i += 2;
+                        $i += strlen($m[0]) - 1;
                     }
                     break;
                 case self::AFTER_NAME:
@@ -98,9 +110,14 @@ final class HtmlAttributeState
                     $this->state = self::TAG;
                     // no break
                 case self::TAG:
+                    if ($c === '/') {
+                        $this->selfClosing = true;
+                        break;
+                    }
                     if ($c === '>') {
                         $this->closeTag();
-                    } elseif (!ctype_space($c) && $c !== '/') {
+                    } elseif (!ctype_space($c)) {
+                        $this->selfClosing = false;
                         preg_match('/\G[^\s=>\/]+/', $text, $m, 0, $i);
                         $this->attribute = strtolower($m[0] ?? $c);
                         $this->state = self::AFTER_NAME;
@@ -141,7 +158,8 @@ final class HtmlAttributeState
     /** The `>` of a tag: a raw-text element's body follows, else plain HTML. */
     private function closeTag(): void
     {
-        if (in_array($this->tag, self::RAW_TEXT, true)) {
+        // `<script/>` in SVG is empty; its body is not raw text.
+        if (!$this->selfClosing && in_array($this->tag, self::RAW_TEXT, true)) {
             $this->rawTag = $this->tag;
             $this->state = self::RAW;
 
@@ -151,8 +169,9 @@ final class HtmlAttributeState
     }
 
     /**
-     * A print here would open the value of one of these attributes: right
-     * after `name=` or inside its quotes with nothing but whitespace before.
+     * A print here is in the value of one of these attributes, and the value
+     * has none of the template's own text before it (whitespace aside): right
+     * after `name=`, inside its quotes, or after other prints and blocks.
      *
      * @param list<string> $attributes
      */
@@ -167,18 +186,45 @@ final class HtmlAttributeState
             return true;
         }
 
-        return $this->state === self::VALUE && !$this->valueStarted;
+        return ($this->state === self::VALUE || $this->state === self::UNQUOTED) && !$this->valueStarted;
     }
 
-    /** Something printed here: a value it sits in has started; one after `=` is unquoted. */
-    public function sawContent(): void
+    /**
+     * Something the template does not spell out was printed here (a print, a
+     * block, an include): after `name=` it starts an unquoted value; after a
+     * bare `<` it is a tag's name, unknown.
+     */
+    public function sawDynamic(): void
     {
-        if ($this->state === self::VALUE) {
-            $this->valueStarted = true;
-        } elseif ($this->state === self::EQ) {
+        if ($this->state === self::EQ) {
             $this->quote = '';
-            $this->valueStarted = true;
+            $this->valueStarted = false;
             $this->state = self::UNQUOTED;
+        } elseif ($this->state === self::OUT && $this->openBracket) {
+            $this->tag = '?';
+            $this->selfClosing = false;
+            $this->state = self::TAG;
+        }
+        $this->openBracket = false;
+    }
+
+    /**
+     * After branches that each started here: the first one that ends inside a
+     * tag, so the attributes after it are still read; else the first.
+     *
+     * @param non-empty-list<self> $ends
+     */
+    public function becomeOneOf(array $ends): void
+    {
+        $chosen = $ends[0];
+        foreach ($ends as $end) {
+            if (!in_array($end->state, [self::OUT, self::COMMENT, self::RAW], true)) {
+                $chosen = $end;
+                break;
+            }
+        }
+        foreach (get_object_vars($chosen) as $name => $value) {
+            $this->{$name} = $value;
         }
     }
 }

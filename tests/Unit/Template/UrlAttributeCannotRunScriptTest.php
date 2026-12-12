@@ -318,6 +318,57 @@ final class UrlAttributeCannotRunScriptTest extends TestCase
         );
     }
 
+    /** @return iterable<string, array{string, array<string, mixed>}> */
+    public static function valuesBuiltWithBlocks(): iterable
+    {
+        $js = 'javascript:alert(1)';
+        yield 'a print inside an if' => ['<a href="{% if u %}{{ u }}{% endif %}">x</a>', ['u' => $js]];
+        yield 'an if with an else' => ['<a href="{% if u %}{{ u }}{% else %}#{% endif %}">x</a>', ['u' => $js]];
+        yield 'a block' => ['<a href="{% block l %}{{ u }}{% endblock %}">x</a>', ['u' => $js]];
+        yield 'an apply' => ['<a href="{% apply trim %} {{ u }} {% endapply %}">x</a>', ['u' => $js]];
+        yield 'a scheme split across loop turns' => ['<a href="{% for p in ps %}{{ p }}{% endfor %}">x</a>', ['ps' => ['java', 'script:alert(1)']]];
+        yield 'a conditional attribute' => ['<a class="b" {% if u %}href="{{ u }}"{% endif %}>x</a>', ['u' => $js]];
+        yield 'a tag opened in two branches' => ['{% if s %}<a class="s"{% else %}<a{% endif %} href="{{ u }}">x</a>', ['s' => false, 'u' => $js]];
+        yield 'an if that prints nothing first' => ['<a href="{% if abs %}{{ base }}{% endif %}{{ u }}">x</a>', ['abs' => false, 'base' => '', 'u' => $js]];
+        yield 'a set first' => ['<a href="{% set q = 1 %}{{ u }}">x</a>', ['u' => $js]];
+        yield 'an empty print, then a block' => ['<a href="{{ a }}{% if b %}{{ b }}{% endif %}">x</a>', ['a' => '', 'b' => $js]];
+        yield 'a dynamic tag name' => ['<{{ tag }} href="{{ u }}">x</a>', ['tag' => 'a', 'u' => $js]];
+        yield 'after an empty comment' => ['<!--><a href="{{ u }}">x</a>', ['u' => $js]];
+        yield 'after a comment closed with --!>' => ['<!-- a --!><a href="{{ u }}">x</a>', ['u' => $js]];
+        yield 'after a self-closing svg script' => ['<svg><script href="/a.js"/></svg><a href="{{ u }}">x</a>', ['u' => $js]];
+        yield 'inside noscript' => ['<noscript><a href="{{ u }}">x</a></noscript>', ['u' => $js]];
+        yield 'object data' => ['<object data="{{ u }}"></object>', ['u' => 'data:text/html,<script>alert(1)</script>']];
+    }
+
+    /** @param array<string, mixed> $context */
+    #[Test]
+    #[DataProvider('valuesBuiltWithBlocks')]
+    public function a_value_built_with_blocks_is_checked_whole(string $source, array $context): void
+    {
+        $html = $this->render($source, $context);
+
+        self::assertStringContainsString('about:invalid', $html);
+        self::assertStringNotContainsString('javascript', $html);
+        self::assertStringNotContainsString('text/html', $html);
+    }
+
+    #[Test]
+    public function a_value_built_with_blocks_keeps_a_good_url(): void
+    {
+        self::assertSame(
+            '<a href="/p?a=1&amp;b=2">x</a>',
+            $this->render('<a href="{% if u %}{{ u }}{% else %}#{% endif %}">x</a>', ['u' => '/p?a=1&b=2']),
+        );
+        self::assertSame(
+            '<a class="b" href="https://e.com/x">x</a>',
+            $this->render('<a class="b" {% if u %}href="{{ u }}"{% endif %}>x</a>', ['u' => 'https://e.com/x']),
+        );
+        self::assertSame(
+            '<a href="#">x</a>',
+            $this->render('<a href="{% if u %}{{ u }}{% else %}#{% endif %}">x</a>', ['u' => '']),
+        );
+    }
+
     #[Test]
     public function compiling_raises_no_deprecation(): void
     {

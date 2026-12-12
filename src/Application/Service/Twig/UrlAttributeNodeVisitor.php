@@ -6,60 +6,68 @@ namespace Semitexa\Ssr\Application\Service\Twig;
 
 use Twig\Environment;
 use Twig\FileExtensionEscapingStrategy;
+use Twig\Node\BlockReferenceNode;
 use Twig\Node\EmptyNode;
 use Twig\Node\Expression\AbstractExpression;
 use Twig\Node\Expression\ConstantExpression;
 use Twig\Node\Expression\FilterExpression;
 use Twig\Node\Expression\FunctionExpression;
 use Twig\Node\Expression\OperatorEscapeInterface;
+use Twig\Node\Expression\Variable\LocalVariable;
+use Twig\Node\IfNode;
 use Twig\Node\ModuleNode;
 use Twig\Node\Node;
 use Twig\Node\Nodes;
 use Twig\Node\PrintNode;
+use Twig\Node\SetNode;
 use Twig\Node\TextNode;
-use Twig\NodeTraverser;
 use Twig\NodeVisitor\NodeVisitorInterface;
-use Twig\NodeVisitor\SafeAnalysisNodeVisitor;
 use Twig\TwigFilter;
 use Twig\TwigFunction;
 
 /**
- * A URL attribute whose value begins with a print is checked as a whole:
+ * A URL attribute whose value does not start with the template's own text is
+ * checked as a whole, once it is rendered:
  *
- *     <a href="{{ a }}{{ b }}">    →    one semitexa_safe_url_join(a, b)
+ *     <a href="{% if u %}{{ u }}{% endif %}">
+ *         →  {% set v %}{% if u %}{{ u }}{% endif %}{% endset %}{{ semitexa_safe_url_join(v) }}
  *
  * Autoescape keeps a value from leaving the attribute, but `javascript:...`
  * needs no quote to run: a profile URL, a return-to parameter or a CMS link
- * printed into href was a stored or reflected XSS. The value is collected up
- * to its closing quote, the template's text and its prints together, and
- * checked once every part is printed: an empty first print or a scheme split
- * across prints (`{{ scheme }}:{{ rest }}`) cannot get past. A value that
- * starts with the template's own text (`href="/users/{{ id }}"`) already has
- * its scheme and is left alone.
+ * printed into href was a stored or reflected XSS. Everything between the
+ * value's quotes (prints, ifs, loops, blocks, an apply) is captured as the
+ * escaper renders it, and the captured HTML is checked: an empty first print,
+ * a block that prints nothing, or a scheme split across prints or loop turns
+ * cannot get past. A value that starts with the template's own text
+ * (`href="/users/{{ id }}"`) already has its scheme and is left alone.
  *
- * Each print in the value is escaped here as the escaper would have done it
- * (a literal and a value marked safe as they are; a ternary branch by
- * branch), so the joined value is HTML and the escaper leaves it. Only an
- * opening tag counts (not `href="` in a paragraph's text), and only templates
- * escaped as HTML. The HTML around the prints is read quote by quote
- * ({@see HtmlAttributeState}), so a `>` or an `href="` inside another
- * attribute's value is that value's text.
- *
- * Where the value cannot be collected (an {% if %}, {% block %} or {% apply %}
- * inside it), the first print alone gets `semitexa_safe_url`. Not seen at all:
- * a print whose attribute opens in another node, a macro argument, srcset,
- * <object data>, or a URL attribute assembled in PHP; those need the filter
- * by hand.
+ * The template is read in document order ({@see HtmlAttributeState}), quote
+ * by quote and into the bodies of ifs, loops and blocks with the state they
+ * start in, so a conditional attribute (`{% if u %}href="{{ u }}"{% endif %}`)
+ * is seen, and a `>` or an `href="` inside another attribute's value is that
+ * value's text. Where the closing quote is not in the same body as the
+ * opening one, each print in the value gets `semitexa_safe_url` instead. Only
+ * templates escaped as HTML. Not seen: a macro argument, srcset, or a URL
+ * attribute assembled in PHP; those need the filter by hand.
  */
 final class UrlAttributeNodeVisitor implements NodeVisitorInterface
 {
     /** Attributes whose value is a URL a browser may navigate to or load. */
-    private const URL_ATTRIBUTES = ['href', 'src', 'action', 'formaction', 'xlink:href', 'poster', 'cite', 'background', 'ping'];
+    private const URL_ATTRIBUTES = ['href', 'src', 'action', 'formaction', 'xlink:href', 'poster', 'cite', 'background', 'ping', 'data'];
 
     /** Elements whose src only displays media: an SVG there cannot run script. */
     private const MEDIA_ELEMENTS = ['img', 'source', 'video', 'audio', 'track', 'input'];
 
     private bool $html = true;
+
+    private ?TwigFilter $filter = null;
+
+    private ?TwigFunction $join = null;
+
+    private ?ModuleNode $module = null;
+
+    /** @var array<string, true> */
+    private array $walkedBlocks = [];
 
     public function enterNode(Node $node, Environment $env): Node
     {
@@ -73,120 +81,181 @@ final class UrlAttributeNodeVisitor implements NodeVisitorInterface
 
     public function leaveNode(Node $node, Environment $env): Node
     {
-        $filter = $env->getFilter(SafeUrl::FILTER);
-        $join = $env->getFunction(SafeUrl::JOIN);
-        $escape = $env->getFilter('escape');
-        if ($filter === null || $join === null || $escape === null || !$this->html) {
+        if (!$node instanceof ModuleNode || !$this->html) {
             return $node;
         }
-
-        $children = [];
-        foreach ($node as $key => $child) {
-            $children[] = [$key, $child];
+        $this->filter = $env->getFilter(SafeUrl::FILTER);
+        $this->join = $env->getFunction(SafeUrl::JOIN);
+        if ($this->filter === null || $this->join === null) {
+            return $node;
         }
+        $this->module = $node;
+        $this->walkedBlocks = [];
 
-        // Where the HTML stands between nodes: outside a tag, inside one, just
-        // after `name=`, or inside a (quoted) value. Quote-aware, so a `>` or
-        // an `href="` inside another attribute's value is that value's text.
-        $html = new HtmlAttributeState();
-        $count = count($children);
-        for ($i = 0; $i < $count; $i++) {
-            $child = $children[$i][1];
-            if ($child instanceof TextNode) {
-                $text = $child->getAttribute('data');
-                if (is_string($text)) {
-                    $html->scan($text);
-                }
-                continue;
+        $this->walk($node->getNode('body'), new HtmlAttributeState());
+        // A block of a child template renders where its parent puts it, and a
+        // macro where it is called: read from outside a tag.
+        foreach ($node->getNode('blocks') as $name => $block) {
+            if (!isset($this->walkedBlocks[(string) $name])) {
+                $this->walkedBlocks[(string) $name] = true;
+                $this->walk($block, new HtmlAttributeState());
             }
-            if (!$child instanceof PrintNode) {
-                // A block in between: its own output is unknown, so a value it
-                // sits in no longer starts here.
-                $html->sawContent();
-                continue;
-            }
-            if (!$html->atUrlValueStart(self::URL_ATTRIBUTES)) {
-                $html->sawContent();
-                continue;
-            }
-            $media = $this->isMedia($html->tag, $html->attribute);
-            $quote = $html->quote;
-            $end = $this->collect($node, $children, $i, $quote, $join, $escape, $media, $env);
-            if ($end === null) {
-                $expr = $child->getNode('expr');
-                if ($expr instanceof AbstractExpression) {
-                    $child->setNode('expr', $this->wrap($expr, $filter, $media));
-                }
-                $html->sawContent();
-                continue;
-            }
-            // The text that closed the value now starts with its closing
-            // quote (or the whitespace / `>` after an unquoted one).
-            $html->sawContent();
-            $i = $end - 1;
         }
+        foreach ($node->getNode('macros') as $macro) {
+            $this->walk($macro, new HtmlAttributeState());
+        }
+        $this->module = null;
 
         return $node;
     }
 
     public function getPriority(): int
     {
-        // Before the escaper (0): it must see the filter to keep the safety.
+        // Before the escaper (0): the prints a value captures are escaped as usual.
         return -5;
     }
 
+    /** Read $node in document order from $state, leaving $state where its output ends. */
+    private function walk(Node $node, HtmlAttributeState $state): void
+    {
+        if ($node instanceof TextNode) {
+            $text = $node->getAttribute('data');
+            if (is_string($text)) {
+                $state->scan($text);
+            }
+
+            return;
+        }
+        if ($node instanceof PrintNode) {
+            $this->printAt($node, $state);
+
+            return;
+        }
+        if ($node instanceof AbstractExpression) {
+            return;
+        }
+        if ($node instanceof SetNode) {
+            // A captured body goes into a variable, printed who knows where.
+            if ($node->getAttribute('capture') === true) {
+                $this->walk($node->getNode('values'), new HtmlAttributeState());
+            }
+
+            return;
+        }
+        if ($node instanceof BlockReferenceNode) {
+            $name = $node->getAttribute('name');
+            $blocks = $this->module?->getNode('blocks');
+            if (is_string($name) && $blocks !== null && $blocks->hasNode($name) && !isset($this->walkedBlocks[$name])) {
+                $this->walkedBlocks[$name] = true;
+                $this->walk($blocks->getNode($name), $state);
+
+                return;
+            }
+            $state->sawDynamic();
+
+            return;
+        }
+        if ($node instanceof IfNode) {
+            $this->walkIf($node, $state);
+
+            return;
+        }
+        $this->walkChildren($node, $state);
+    }
+
+    /** Each branch from where the if starts; after it, a branch that ends inside a tag wins. */
+    private function walkIf(IfNode $node, HtmlAttributeState $state): void
+    {
+        $ends = [];
+        $tests = $node->getNode('tests');
+        for ($i = 1, $count = count($tests); $i < $count; $i += 2) {
+            $branch = clone $state;
+            $this->walk($tests->getNode((string) $i), $branch);
+            $ends[] = $branch;
+        }
+        $branch = clone $state;
+        if ($node->hasNode('else')) {
+            $this->walk($node->getNode('else'), $branch);
+        }
+        $ends[] = $branch;
+        $state->becomeOneOf($ends);
+    }
+
+    private function walkChildren(Node $node, HtmlAttributeState $state): void
+    {
+        $children = [];
+        foreach ($node as $key => $child) {
+            $children[] = [$key, $child];
+        }
+        $count = count($children);
+        for ($i = 0; $i < $count; $i++) {
+            $child = $children[$i][1];
+            $this->walk($child, $state);
+            if (!$child instanceof TextNode || $i + 1 >= $count || !$state->atUrlValueStart(self::URL_ATTRIBUTES)) {
+                continue;
+            }
+            $end = $this->capture($node, $children, $i + 1, $state);
+            if ($end !== null) {
+                // The closing text now starts with the value's closing quote
+                // (or the whitespace or `>` after an unquoted value).
+                $state->sawDynamic();
+                $i = $end - 1;
+            }
+        }
+    }
+
     /**
-     * Join the value that starts at $from into its first print, up to the
-     * closing quote (or, unquoted, whitespace or `>`); the other parts become
-     * empty text. Returns the index of the text that closed the value, or
-     * null when something other than text and prints comes first.
+     * Capture the value that starts at child $from, up to its closing quote
+     * (or, unquoted, whitespace or `>`) in a later text of the same body, and
+     * print it through semitexa_safe_url_join. Returns the index of the text
+     * that closed the value, or null when this body does not close it.
      *
      * @param list<array{int|string, Node}> $children
      */
-    private function collect(Node $parent, array $children, int $from, string $quote, TwigFunction $join, TwigFilter $escape, bool $media, Environment $env): ?int
+    private function capture(Node $parent, array $children, int $from, HtmlAttributeState $state): ?int
     {
-        $parts = [];
-        $consumed = [];
+        if ($this->join === null) {
+            return null;
+        }
+        $quote = $state->quote;
         $count = count($children);
         for ($j = $from; $j < $count; $j++) {
-            [$key, $child] = $children[$j];
-            if ($child instanceof PrintNode) {
-                $expr = $child->getNode('expr');
-                if (!$expr instanceof AbstractExpression) {
-                    return null;
-                }
-                $parts[] = $this->escaped($expr, $escape, $env);
-                $consumed[] = $key;
+            $text = $children[$j][1];
+            if (!$text instanceof TextNode) {
                 continue;
             }
-            if (!$child instanceof TextNode) {
+            $data = $text->getAttribute('data');
+            if (!is_string($data)) {
                 return null;
             }
-            $text = $child->getAttribute('data');
-            if (!is_string($text)) {
-                return null;
-            }
-            $close = $quote !== '' ? strpos($text, $quote) : (preg_match('/[\s>]/', $text, $mm, PREG_OFFSET_CAPTURE) === 1 ? $mm[0][1] : false);
+            $close = $quote !== '' ? strpos($data, $quote) : (preg_match('/[\s>]/', $data, $m, PREG_OFFSET_CAPTURE) === 1 ? $m[0][1] : false);
             if ($close === false) {
-                $parts[] = new ConstantExpression($text, $child->getTemplateLine());
-                $consumed[] = $key;
+                // Text inside the value; it is captured with the rest.
                 continue;
-            }
-            if ($close > 0) {
-                $parts[] = new ConstantExpression(substr($text, 0, $close), $child->getTemplateLine());
             }
 
-            $first = $parent->getNode((string) $consumed[0]);
-            $line = $first->getTemplateLine();
-            $first->setNode('expr', new FunctionExpression(
-                $join,
-                new Nodes([new ConstantExpression($media, $line), ...$parts]),
-                $line,
-            ));
-            foreach (array_slice($consumed, 1) as $other) {
-                $parent->setNode((string) $other, new TextNode('', $line));
+            $line = $children[$from][1]->getTemplateLine();
+            $body = [];
+            for ($k = $from; $k < $j; $k++) {
+                $body[] = $children[$k][1];
             }
-            $child->setAttribute('data', substr($text, $close));
+            if ($close > 0) {
+                $body[] = new TextNode(substr($data, 0, $close), $text->getTemplateLine());
+            }
+            $value = new LocalVariable(null, $line);
+            $media = $this->isMedia($state->tag, $state->attribute);
+            $parent->setNode((string) $children[$from][0], new Nodes([
+                new SetNode(true, $value, new Nodes($body, $line), $line),
+                new PrintNode(new FunctionExpression(
+                    $this->join,
+                    new Nodes([new ConstantExpression($media, $line), $value]),
+                    $line,
+                ), $line),
+            ], $line));
+            for ($k = $from + 1; $k < $j; $k++) {
+                $parent->setNode((string) $children[$k][0], new EmptyNode($line));
+            }
+            $text->setAttribute('data', substr($data, $close));
 
             return $j;
         }
@@ -194,38 +263,16 @@ final class UrlAttributeNodeVisitor implements NodeVisitorInterface
         return null;
     }
 
-    /**
-     * The print as the escaper would print it in HTML, by the escaper's own
-     * safety analysis: a literal, a value marked safe or already escaped
-     * (`|e('html_attr')`, `|raw`) as it is, a ternary branch by branch, and
-     * a Markup at run time untouched (the escape filter's autoescape flag).
-     */
-    private function escaped(AbstractExpression $expr, TwigFilter $escape, Environment $env): AbstractExpression
+    /** A print in a URL value that could not be captured: filtered on its own. */
+    private function printAt(PrintNode $node, HtmlAttributeState $state): void
     {
-        if ($expr instanceof OperatorEscapeInterface) {
-            foreach ($expr->getOperandNamesToEscape() as $name) {
-                $operand = $expr->getNode($name);
-                if ($operand instanceof AbstractExpression) {
-                    $expr->setNode($name, $this->escaped($operand, $escape, $env));
-                }
+        if ($this->filter !== null && $state->atUrlValueStart(self::URL_ATTRIBUTES)) {
+            $expr = $node->getNode('expr');
+            if ($expr instanceof AbstractExpression) {
+                $node->setNode('expr', $this->wrap($expr, $this->filter, $this->isMedia($state->tag, $state->attribute)));
             }
-
-            return $expr;
         }
-        $analysis = new SafeAnalysisNodeVisitor();
-        (new NodeTraverser($env, [$analysis]))->traverse($expr);
-        $safe = $analysis->getSafe($expr);
-        if (in_array('html', $safe, true) || in_array('all', $safe, true)) {
-            return $expr;
-        }
-        $line = $expr->getTemplateLine();
-        $arguments = new Nodes([
-            new ConstantExpression('html', $line),
-            new ConstantExpression(null, $line),
-            new ConstantExpression(true, $line),
-        ]);
-
-        return new FilterExpression($expr, $escape, $arguments, $line);
+        $state->sawDynamic();
     }
 
     private function wrap(AbstractExpression $expr, TwigFilter $filter, bool $media): AbstractExpression

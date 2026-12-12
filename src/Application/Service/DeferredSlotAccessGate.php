@@ -78,7 +78,7 @@ final class DeferredSlotAccessGate
                 return;
             }
 
-            throw new NotFoundException('Page handle', $pageHandle);
+            throw HugNotFound::of('Page handle', $pageHandle);
         }
 
         $refusal = null;

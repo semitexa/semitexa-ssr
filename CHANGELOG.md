@@ -5,6 +5,15 @@ Changes to `semitexa/ssr` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
+## Unreleased
+
+### Security
+- A value printed right after the opener of a URL attribute (`href="{{ link }}"`, also single-quoted or unquoted; `href`, `src`, `action`, `formaction`, `xlink:href`, `poster`, `cite`, `background`, `ping`, `<object data>`) can no longer run script: `javascript:`, `vbscript:` and a `data:` URL a browser could run (HTML, SVG, XML, script) render as `about:invalid`. Autoescape never stopped these, since `javascript:` needs no quote.
+  - Passing as before: every other URL, and image (not SVG), video and audio `data:` URLs. The element is never read, so the rest of `data:` needs the template's word: an SVG in an `<img src>` writes `|semitexa_safe_url(true)`, a link to a text, CSV, JSON or PDF `data:` URL `|semitexa_safe_url(false, true)`; only a `poster` passes an SVG by itself. `data=` is filtered on every element.
+  - Not covered, add `|semitexa_safe_url` by hand: a value built from several prints (`href="{{ scheme }}:{{ rest }}"`) or whose start comes from an `{% if %}`, a block, an include or a macro (`href="{% if u %}{{ u }}{% endif %}"`), an attribute whose name is printed, a macro argument, and a URL assembled in PHP. A value that starts with the template's own text (`href="/users/{{ id }}"`) and non-HTML templates are untouched.
+  - The check reads only the text before the print, so the same text in a comment, a script or a paragraph is filtered too; that changes nothing unless the value is a script URL.
+  - Compiled templates move to `var/cache/twig/autoescape-name-safe-url`. Needs `twig/twig` 3.17 or later.
+
 ## 2026.12.11.2245 — 2026-12-11
 
 ### Fixed

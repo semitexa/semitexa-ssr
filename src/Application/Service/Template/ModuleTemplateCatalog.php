@@ -267,6 +267,16 @@ final class ModuleTemplateCatalog
         $twig->addGlobal('sse_port', $ssePort);
         $this->registerFunctions($twig);
 
+        // A value printed right after `href="` (any URL attribute) cannot carry a
+        // javascript: URL. The filter keeps whatever safety its input had, so
+        // a value already marked safe is not escaped twice.
+        $twig->addFilter(new \Twig\TwigFilter(
+            \Semitexa\Ssr\Application\Service\Twig\SafeUrl::FILTER,
+            [\Semitexa\Ssr\Application\Service\Twig\SafeUrl::class, 'filter'],
+            ['preserves_safety' => ['html', 'html_attr', 'js', 'css', 'url', 'all']],
+        ));
+        $twig->addNodeVisitor(new \Semitexa\Ssr\Application\Service\Twig\UrlAttributeNodeVisitor());
+
         $this->twig = $twig;
     }
 
@@ -349,7 +359,7 @@ final class ModuleTemplateCatalog
      * upgrade that changed it the old compiled templates kept the old one
      * until someone ran cache:clear. Rename it when such a setting changes.
      */
-    private const COMPILE_PROFILE = 'autoescape-name';
+    private const COMPILE_PROFILE = 'autoescape-name-safe-url';
 
     private function getWritableCacheDir(): ?string
     {

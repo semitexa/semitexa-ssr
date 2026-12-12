@@ -11,7 +11,7 @@
     ],
     "require": {
         "php": "^8.4",
-        "twig/twig": "^3.10",
+        "twig/twig": "^3.17",
         "semitexa/core": ">=2026.12.10.1734 || dev-master",
         "semitexa/scheduler": "*",
         "semitexa/locale": "*",

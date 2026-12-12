@@ -242,6 +242,37 @@ final class UrlAttributeCannotRunScriptTest extends TestCase
     }
 
     #[Test]
+    public function a_closing_bracket_inside_another_value_does_not_end_the_tag(): void
+    {
+        self::assertSame(
+            '<a title="1 > 0" href="about:invalid">x</a>',
+            $this->render('<a title="1 > 0" href="{{ url }}">x</a>', ['url' => 'javascript:alert(1)']),
+        );
+        self::assertSame(
+            '<a title=">" href="about:invalid">x</a>',
+            $this->render('<a title=">" href="{{ a }}{{ b }}">x</a>', ['a' => '', 'b' => 'javascript:alert(1)']),
+        );
+    }
+
+    #[Test]
+    public function href_inside_another_attributes_value_is_that_values_text(): void
+    {
+        self::assertSame(
+            "<p title='Use href=\"javascript:alert(1)\" here.'>Text</p>",
+            $this->render("<p title='Use href=\"{{ label }}\" here.'>Text</p>", ['label' => 'javascript:alert(1)']),
+        );
+    }
+
+    #[Test]
+    public function an_unquoted_value_and_a_comment_are_read_right(): void
+    {
+        self::assertSame(
+            '<!-- <a href="x"> --><a href=about:invalid>x</a>',
+            $this->render('<!-- <a href="x"> --><a href={{ u }}>x</a>', ['u' => 'javascript:alert(1)']),
+        );
+    }
+
+    #[Test]
     public function a_dynamic_attribute_before_src_keeps_the_element(): void
     {
         $svg = 'data:image/svg+xml;base64,PHN2Zy8+';

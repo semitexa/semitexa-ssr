@@ -41,7 +41,9 @@ use Twig\TwigFunction;
  * (a literal and a value marked safe as they are; a ternary branch by
  * branch), so the joined value is HTML and the escaper leaves it. Only an
  * opening tag counts (not `href="` in a paragraph's text), and only templates
- * escaped as HTML.
+ * escaped as HTML. The HTML around the prints is read quote by quote
+ * ({@see HtmlAttributeState}), so a `>` or an `href="` inside another
+ * attribute's value is that value's text.
  *
  * Where the value cannot be collected (an {% if %}, {% block %} or {% apply %}
  * inside it), the first print alone gets `semitexa_safe_url`. Not seen at all:
@@ -51,8 +53,8 @@ use Twig\TwigFunction;
  */
 final class UrlAttributeNodeVisitor implements NodeVisitorInterface
 {
-    /** A URL attribute whose value starts here: `href="`, `src='`, `action=`. */
-    private const OPENS_URL_VALUE = '/(?:^|[\s"\'\/])(href|src|action|formaction|xlink:href|poster|cite|background|ping)\s*=\s*(["\']?)\s*$/i';
+    /** Attributes whose value is a URL a browser may navigate to or load. */
+    private const URL_ATTRIBUTES = ['href', 'src', 'action', 'formaction', 'xlink:href', 'poster', 'cite', 'background', 'ping'];
 
     /** Elements whose src only displays media: an SVG there cannot run script. */
     private const MEDIA_ELEMENTS = ['img', 'source', 'video', 'audio', 'track', 'input'];
@@ -83,33 +85,44 @@ final class UrlAttributeNodeVisitor implements NodeVisitorInterface
             $children[] = [$key, $child];
         }
 
-        $inTag = false;
-        $tag = '';
+        // Where the HTML stands between nodes: outside a tag, inside one, just
+        // after `name=`, or inside a (quoted) value. Quote-aware, so a `>` or
+        // an `href="` inside another attribute's value is that value's text.
+        $html = new HtmlAttributeState();
         $count = count($children);
         for ($i = 0; $i < $count; $i++) {
             $child = $children[$i][1];
-            if (!$child instanceof TextNode) {
-                continue;
-            }
-            $text = $child->getAttribute('data');
-            if (!is_string($text)) {
-                continue;
-            }
-            [$inTag, $tag] = $this->tagState($text, $inTag, $tag);
-            $next = $children[$i + 1][1] ?? null;
-            if (!$inTag || !$next instanceof PrintNode || preg_match(self::OPENS_URL_VALUE, $text, $m) !== 1) {
-                continue;
-            }
-            $media = $this->isMedia($tag, strtolower($m[1]));
-            $end = $this->collect($node, $children, $i + 1, $m[2], $join, $escape, $media, $env);
-            if ($end === null) {
-                $expr = $next->getNode('expr');
-                if ($expr instanceof AbstractExpression) {
-                    $next->setNode('expr', $this->wrap($expr, $filter, $media));
+            if ($child instanceof TextNode) {
+                $text = $child->getAttribute('data');
+                if (is_string($text)) {
+                    $html->scan($text);
                 }
                 continue;
             }
-            // Carry on from the text that closed the value.
+            if (!$child instanceof PrintNode) {
+                // A block in between: its own output is unknown, so a value it
+                // sits in no longer starts here.
+                $html->sawContent();
+                continue;
+            }
+            if (!$html->atUrlValueStart(self::URL_ATTRIBUTES)) {
+                $html->sawContent();
+                continue;
+            }
+            $media = $this->isMedia($html->tag, $html->attribute);
+            $quote = $html->quote;
+            $end = $this->collect($node, $children, $i, $quote, $join, $escape, $media, $env);
+            if ($end === null) {
+                $expr = $child->getNode('expr');
+                if ($expr instanceof AbstractExpression) {
+                    $child->setNode('expr', $this->wrap($expr, $filter, $media));
+                }
+                $html->sawContent();
+                continue;
+            }
+            // The text that closed the value now starts with its closing
+            // quote (or the whitespace / `>` after an unquoted one).
+            $html->sawContent();
             $i = $end - 1;
         }
 
@@ -236,29 +249,6 @@ final class UrlAttributeNodeVisitor implements NodeVisitorInterface
             : new EmptyNode();
 
         return new FilterExpression($expr, $filter, $arguments, $expr->getTemplateLine());
-    }
-
-    /**
-     * Whether the text leaves us inside an opening tag, and which: `<img alt="`
-     * opens one, `>` closes it, text with neither keeps the state (a print's
-     * value in between, `" src="`).
-     *
-     * @return array{bool, string}
-     */
-    private function tagState(string $text, bool $inTag, string $tag): array
-    {
-        if (preg_match_all('/<([a-z][a-z0-9-]*)|>/i', $text, $marks, PREG_SET_ORDER) > 0) {
-            foreach ($marks as $mark) {
-                if (($mark[1] ?? '') !== '') {
-                    $inTag = true;
-                    $tag = strtolower($mark[1]);
-                } else {
-                    $inTag = false;
-                }
-            }
-        }
-
-        return [$inTag, $tag];
     }
 
     /** `src` of an <img>, <source>, <video>, ..., `href` of a <link>, or any `poster`: the URL is only displayed. */

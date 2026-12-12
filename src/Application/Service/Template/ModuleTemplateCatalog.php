@@ -267,18 +267,13 @@ final class ModuleTemplateCatalog
         $twig->addGlobal('sse_port', $ssePort);
         $this->registerFunctions($twig);
 
-        // A value printed at the start of a URL attribute cannot carry a
+        // A value printed right after `href="` (any URL attribute) cannot carry a
         // javascript: URL. The filter keeps whatever safety its input had, so
         // a value already marked safe is not escaped twice.
         $twig->addFilter(new \Twig\TwigFilter(
             \Semitexa\Ssr\Application\Service\Twig\SafeUrl::FILTER,
             [\Semitexa\Ssr\Application\Service\Twig\SafeUrl::class, 'filter'],
             ['preserves_safety' => ['html', 'html_attr', 'js', 'css', 'url', 'all']],
-        ));
-        $twig->addFunction(new TwigFunction(
-            \Semitexa\Ssr\Application\Service\Twig\SafeUrl::JOIN,
-            [\Semitexa\Ssr\Application\Service\Twig\SafeUrl::class, 'join'],
-            ['is_safe' => ['html'], 'is_variadic' => true],
         ));
         $twig->addNodeVisitor(new \Semitexa\Ssr\Application\Service\Twig\UrlAttributeNodeVisitor());
 

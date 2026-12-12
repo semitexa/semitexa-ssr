@@ -8,16 +8,10 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 ## Unreleased
 
 ### Security
-- A user-supplied link printed into a URL attribute can no longer run script. Autoescape kept the value inside the attribute, but `javascript:` needs no quote, so a link in `href` ran script on click. Now the value of `href`, `src`, `action`, `formaction`, `xlink:href`, `poster`, `cite`, `background`, `ping` or `<object data>` is rendered up to its closing quote and checked whole. That includes a value built from several prints, an `{% if %}`, a loop, a block or an `{% apply %}`, and an attribute that itself sits in an `{% if %}`. `javascript:`, `vbscript:` and a `data:` URL a browser could run (HTML, SVG, XML, script) render as `about:invalid`.
-  - Passing as before: media, plain-text, CSV, JSON, PDF and octet-stream `data:` URLs, so a download link keeps working. An SVG `data:` URL passes only in an image-like `src` (`<img>`, `<source>`, `<video>`, `<audio>`, `<track>`, `<input>`), in `poster` and in a `<link>` `href`. It passes in neither when `{% if %}` branches open different elements before the attribute.
-  - Untouched: a value that starts with the template's own text (`href="/users/{{ id }}"`), `href="` in ordinary text, and non-HTML templates. A macro argument or a URL assembled in PHP needs `|semitexa_safe_url` by hand. The new template function `semitexa_safe_url_join` is what the check compiles to.
-  - A template the check cannot read one way no longer compiles. The error names the line and what to write instead. That covers:
-    - a self-closing `<script/>`, `<style/>`, `<textarea/>`, `<title/>` or `<iframe/>`, also inside `<svg>` (HTML ignores the slash, also under a `<foreignObject>`); write `<script></script>`;
-    - a print right after `</` in a raw-text body (`</scr{{ x }}>`);
-    - an `{% import %}` or `{% from %}` inside a URL value;
-    - a URL value closed inside a nested `{% if %}` with another quote after it;
-    - `{% if %}` branches that leave a tag in different places, such as different attributes or quotes, or one inside a value and one not (`{% if c %}title="{% else %}href="{% endif %}{{ u }}"`).
-    Branches that differ only between attributes (`{% if c %}checked{% endif %}`) compile as before.
+- A value printed right after the opener of a URL attribute (`href="{{ link }}"`, also single-quoted or unquoted; `href`, `src`, `action`, `formaction`, `xlink:href`, `poster`, `cite`, `background`, `ping`, `<object data>`) can no longer run script: `javascript:`, `vbscript:` and a `data:` URL a browser could run (HTML, SVG, XML, script) render as `about:invalid`. Autoescape never stopped these, since `javascript:` needs no quote.
+  - Passing as before: every other URL, and media, plain-text, CSV, JSON, PDF and octet-stream `data:` URLs. An SVG `data:` URL passes in `poster`, and in an image-like `src` or a `<link href>` when the tag is written out before it with no print in between (`<img class="logo" src="{{ u }}">`; after `<img alt="{{ alt }}"` put `src` first or write `|semitexa_safe_url(true)`).
+  - Not covered, add `|semitexa_safe_url` by hand: a value built from several prints (`href="{{ scheme }}:{{ rest }}"`) or whose start comes from an `{% if %}`, a block, an include or a macro (`href="{% if u %}{{ u }}{% endif %}"`), an attribute whose name is printed, a macro argument, and a URL assembled in PHP. A value that starts with the template's own text (`href="/users/{{ id }}"`) and non-HTML templates are untouched.
+  - The check reads only the text before the print, so the same text in a comment, a script or a paragraph is filtered too; that changes nothing unless the value is a script URL.
   - Compiled templates move to `var/cache/twig/autoescape-name-safe-url`. Needs `twig/twig` 3.17 or later.
 
 ## 2026.12.11.2245 — 2026-12-11

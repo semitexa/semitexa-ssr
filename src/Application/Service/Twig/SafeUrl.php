@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace Semitexa\Ssr\Application\Service\Twig;
 
 /**
- * A URL a template prints at the start of a URL attribute (href, src, action,
- * formaction, ...) cannot run script: a javascript: or vbscript: URL, or a
+ * A URL a template prints right after the opener of a URL attribute (href,
+ * src, action, formaction, ...) cannot run script: a javascript: or vbscript: URL, or a
  * data: URL of a type a browser could run (HTML, SVG, XML, script), becomes
  * `about:invalid`. Media, plain text, CSV, JSON, PDF and octet-stream data:
  * URLs pass (a download link); SVG passes only where it is displayed, never
@@ -22,8 +22,6 @@ namespace Semitexa\Ssr\Application\Service\Twig;
 final class SafeUrl
 {
     public const FILTER = 'semitexa_safe_url';
-
-    public const JOIN = 'semitexa_safe_url_join';
 
     public const INERT = 'about:invalid';
 
@@ -43,36 +41,6 @@ final class SafeUrl
         }
 
         return self::isDangerous((string) $value, $media) ? self::INERT : $value;
-    }
-
-    /**
-     * A whole URL attribute value, as the visitor collected it: the
-     * template's own text and its prints, each print already HTML-escaped the
-     * way autoescape would have done it (`href="{{ a }}{{ b }}"`,
-     * `href="{{ scheme }}:{{ rest }}"`). Checked as the browser will read it
-     * once every part is printed, so neither an empty first print nor a
-     * scheme split across prints gets past.
-     *
-     * @param list<mixed> $parts HTML
-     */
-    public static function join(bool $media, array $parts = []): \Twig\Markup
-    {
-        $html = '';
-        foreach ($parts as $part) {
-            $html .= self::printable($part);
-        }
-
-        return new \Twig\Markup(self::isDangerous($html, $media) ? self::INERT : $html, 'UTF-8');
-    }
-
-    private static function printable(mixed $value): string
-    {
-        return match (true) {
-            $value === null, $value === false => '',
-            $value === true => '1',
-            is_scalar($value), $value instanceof \Stringable => (string) $value,
-            default => '',
-        };
     }
 
     public static function isDangerous(string $url, bool $media = false): bool

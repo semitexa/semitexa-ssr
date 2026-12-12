@@ -17,13 +17,18 @@ use Twig\Environment as TwigEnvironment;
 use Twig\Markup;
 
 /**
- * A value a page prints into href, src or action cannot carry a javascript:
- * URL. Autoescape keeps a value inside the attribute, but `javascript:...`
- * needs no quote: a profile link or a return-to parameter printed into href
- * ran script on click (idea-twig-url-attribute-refuses-script-scheme).
+ * A value a page prints right after `href="`, `src="`, `action="` (any URL
+ * attribute, any quote or none) cannot carry a javascript: URL. Autoescape
+ * keeps a value inside the attribute, but `javascript:...` needs no quote: a
+ * profile link or a return-to parameter printed into href ran script on click
+ * (idea-twig-url-attribute-refuses-script-scheme).
+ *
+ * The rule is the text right before the print, nothing more: see
+ * UrlAttributeNodeVisitor for what is outside it.
  */
 final class UrlAttributeCannotRunScriptTest extends TestCase
 {
+    // verify:accept-test-change ssr#220 scope cut after five review rounds: the cross-node HTML scanner, the value capture (semitexa_safe_url_join) and the compile-time refusals were removed; the narrower contract keeps its own cases.
     private ?TwigExtensionCatalog $extensionsBefore = null;
 
     private TwigEnvironment $twig;
@@ -62,6 +67,10 @@ final class UrlAttributeCannotRunScriptTest extends TestCase
         TwigExtensionRegistry::setCatalog($this->extensionsBefore);
     }
 
+    private const JS = 'javascript:alert(1)';
+
+    private const SVG = 'data:image/svg+xml;base64,PHN2Zy8+';
+
     /** @return iterable<string, array{string}> */
     public static function scriptUrls(): iterable
     {
@@ -75,126 +84,71 @@ final class UrlAttributeCannotRunScriptTest extends TestCase
 
     #[Test]
     #[DataProvider('scriptUrls')]
-    public function a_script_url_at_the_start_of_href_renders_inert(string $url): void
+    public function a_script_url_printed_right_after_the_opener_renders_inert(string $url): void
     {
-        $html = $this->render('<a href="{{ link }}">x</a>', ['link' => $url]);
+        self::assertSame('<a href="about:invalid">x</a>', $this->render('<a href="{{ link }}">x</a>', ['link' => $url]));
+    }
 
-        self::assertSame('<a href="about:invalid">x</a>', $html);
+    /** @return iterable<string, array{string, string}> */
+    public static function openers(): iterable
+    {
+        yield 'double quotes' => ['<a href="{{ u }}">x</a>', '<a href="about:invalid">x</a>'];
+        yield 'single quotes' => ["<a href='{{ u }}'>x</a>", "<a href='about:invalid'>x</a>"];
+        yield 'no quotes' => ['<a href={{ u }}>x</a>', '<a href=about:invalid>x</a>'];
+        yield 'spaces around the equals sign' => ['<a href = "{{ u }}">x</a>', '<a href = "about:invalid">x</a>'];
+        yield 'upper case' => ['<A HREF="{{ u }}">x</A>', '<A HREF="about:invalid">x</A>'];
+        yield 'on its own line' => ["<a\n    href=\"{{ u }}\">x</a>", "<a\n    href=\"about:invalid\">x</a>"];
+        yield 'src of an image' => ['<img src="{{ u }}">', '<img src="about:invalid">'];
+        yield 'src of a script' => ['<script src="{{ u }}"></script>', '<script src="about:invalid"></script>'];
+        yield 'action' => ['<form action="{{ u }}"></form>', '<form action="about:invalid"></form>'];
+        yield 'formaction' => ['<button formaction="{{ u }}"></button>', '<button formaction="about:invalid"></button>'];
+        yield 'xlink:href' => ['<use xlink:href="{{ u }}"/>', '<use xlink:href="about:invalid"/>'];
+        yield 'poster' => ['<video poster="{{ u }}"></video>', '<video poster="about:invalid"></video>'];
+        yield 'cite' => ['<q cite="{{ u }}">x</q>', '<q cite="about:invalid">x</q>'];
+        yield 'background' => ['<body background="{{ u }}">', '<body background="about:invalid">'];
+        yield 'ping' => ['<a ping="{{ u }}">x</a>', '<a ping="about:invalid">x</a>'];
+        yield 'data of an object' => ['<object data="{{ u }}"></object>', '<object data="about:invalid"></object>'];
+        yield 'after other attributes' => ['<a class="b" title="1 > 0" href="{{ u }}">x</a>', '<a class="b" title="1 > 0" href="about:invalid">x</a>'];
+        yield 'after a printed attribute' => ['<a title="{{ t }}" href="{{ u }}">x</a>', '<a title="T" href="about:invalid">x</a>'];
+        yield 'on an element named by a print' => ['<{{ tag }} href="{{ u }}">x</a>', '<a href="about:invalid">x</a>'];
+        yield 'more of the value after the print' => ['<a href="{{ u }}?x=1">x</a>', '<a href="about:invalid?x=1">x</a>'];
+        yield 'an if after the print' => ['<a href="{{ u }}{% if false %}?x{% endif %}">x</a>', '<a href="about:invalid">x</a>'];
+        // The print still follows `href="` in its own body.
+        yield 'the whole attribute inside an if' => ['<a class="b" {% if u %}href="{{ u }}"{% endif %}>x</a>', '<a class="b" href="about:invalid">x</a>'];
+        yield 'the whole attribute inside a loop' => ['<a{% for i in 1..1 %} href="{{ u }}"{% endfor %}>x</a>', '<a href="about:invalid">x</a>'];
+        yield 'a block whose body starts with the opener' => ['<a {% block l %}href="{{ u }}{% endblock %}">x</a>', '<a href="about:invalid">x</a>'];
+        yield 'the opener at the start of an if body' => ['<a {% if true %}href="{{ u }}{% endif %}">x</a>', '<a href="about:invalid">x</a>'];
     }
 
     #[Test]
-    public function every_url_attribute_and_quote_style_is_covered(): void
+    #[DataProvider('openers')]
+    public function every_url_attribute_and_quote_style_is_filtered(string $source, string $expected): void
     {
-        $html = $this->render(
-            "<img src='{{ u }}'><form action={{ u }}><button formaction=\"{{ u }}\"></button></form>",
-            ['u' => 'javascript:alert(1)'],
-        );
-
-        self::assertStringNotContainsString('javascript', $html);
-        self::assertSame(3, substr_count($html, 'about:invalid'));
+        self::assertSame($expected, $this->render($source, ['u' => self::JS, 't' => 'T', 'tag' => 'a']));
     }
 
     #[Test]
-    public function an_entity_in_a_plain_value_is_escaped_and_stays_text(): void
+    public function a_scheme_spelled_with_an_entity_is_inert_whether_the_value_is_escaped_or_not(): void
     {
-        // Escaped to &amp;#x3A;: the browser reads the characters "&#x3A;",
-        // not a colon, so the value has no scheme and runs nothing.
+        // The filter runs before the escaper and cannot know whether the
+        // value will be escaped (then "&#x3A;" is text and harmless) or is
+        // already HTML (then it is a colon): it reads it the dangerous way.
         self::assertSame(
-            '<a href="javascript&amp;#x3A;alert(1)">x</a>',
+            '<a href="about:invalid">x</a>',
             $this->render('<a href="{{ link }}">x</a>', ['link' => 'javascript&#x3A;alert(1)']),
+        );
+        self::assertSame(
+            '<a href="about:invalid">x</a>',
+            $this->render('<a href="{{ link|raw }}">x</a>', ['link' => 'javascript&#x3A;alert(1)']),
         );
     }
 
     #[Test]
     public function an_already_escaped_script_url_is_caught_too(): void
     {
-        $html = $this->render('<a href="{{ link|e(\'html_attr\') }}">x</a>', ['link' => 'javascript:alert(1)']);
-
-        self::assertSame('<a href="about:invalid">x</a>', $html);
-    }
-
-    #[Test]
-    public function an_ordinary_url_is_printed_and_escaped_as_before(): void
-    {
-        self::assertSame(
-            '<a href="https://example.com/?a=1&amp;b=&quot;2&quot;">x</a>',
-            $this->render('<a href="{{ link }}">x</a>', ['link' => 'https://example.com/?a=1&b="2"']),
-        );
-        self::assertSame('<a href="/users/7">x</a>', $this->render('<a href="{{ link }}">x</a>', ['link' => '/users/7']));
-        self::assertSame(
-            '<img src="data:image/png;base64,AAAA">',
-            $this->render('<img src="{{ u }}">', ['u' => 'data:image/png;base64,AAAA']),
-        );
-    }
-
-    #[Test]
-    public function a_value_marked_safe_is_not_escaped_twice(): void
-    {
-        self::assertSame(
-            '<a href="/a?x=1&amp;y=2">x</a>',
-            $this->render('<a href="{{ link }}">x</a>', ['link' => new Markup('/a?x=1&amp;y=2', 'UTF-8')]),
-        );
-    }
-
-    #[Test]
-    public function a_print_after_a_fixed_prefix_or_outside_a_url_attribute_is_left_alone(): void
-    {
-        // The prefix already sets the scheme; title is not a URL.
-        self::assertSame(
-            '<a href="/go/javascript:x" title="javascript:x">x</a>',
-            $this->render('<a href="/go/{{ v }}" title="{{ v }}">x</a>', ['v' => 'javascript:x']),
-        );
-    }
-
-    #[Test]
-    public function the_filter_by_hand_works_where_the_visitor_cannot_see(): void
-    {
         self::assertSame(
             '<a href="about:invalid">x</a>',
-            $this->render('<a href="{% if true %}{{ link|semitexa_safe_url }}{% endif %}">x</a>', ['link' => 'javascript:alert(1)']),
-        );
-        self::assertSame(SafeUrl::INERT, SafeUrl::filter('javascript:alert(1)'));
-    }
-
-    #[Test]
-    public function whitespace_after_the_quote_does_not_hide_the_value(): void
-    {
-        $html = $this->render("<a href=\" {{ u }}\">x</a><a href=\"\n    {{ u }}\n\">y</a>", ['u' => 'javascript:alert(1)']);
-
-        self::assertStringNotContainsString('javascript', $html);
-        self::assertSame(2, substr_count($html, 'about:invalid'));
-    }
-
-    #[Test]
-    public function an_svg_shows_in_an_image_but_is_not_a_link(): void
-    {
-        $svg = 'data:image/svg+xml;base64,PHN2Zy8+';
-
-        self::assertSame('<img alt="" src="' . $svg . '">', $this->render('<img alt="" src="{{ u }}">', ['u' => $svg]));
-        self::assertSame('<a href="about:invalid">x</a>', $this->render('<a href="{{ u }}">x</a>', ['u' => $svg]));
-        self::assertSame('<iframe src="about:invalid"></iframe>', $this->render('<iframe src="{{ u }}"></iframe>', ['u' => $svg]));
-        self::assertSame('<link rel="icon" href="' . $svg . '">', $this->render('<link rel="icon" href="{{ u }}">', ['u' => $svg]));
-    }
-
-    #[Test]
-    public function a_data_download_link_keeps_its_url(): void
-    {
-        self::assertSame(
-            '<a href="data:text/csv;charset=utf-8,a%2Cb" download>x</a>',
-            $this->render('<a href="{{ u }}" download>x</a>', ['u' => 'data:text/csv;charset=utf-8,a%2Cb']),
-        );
-    }
-
-    #[Test]
-    public function a_literal_branch_of_a_ternary_is_not_escaped_twice(): void
-    {
-        self::assertSame(
-            '<a href="/a?x=1&amp;y=2">x</a>',
-            $this->render('<a href="{{ c ? "/a?x=1&amp;y=2" : u }}">x</a>', ['c' => true, 'u' => '/b']),
-        );
-        self::assertSame(
-            '<a href="about:invalid">x</a>',
-            $this->render('<a href="{{ c ? "/a" : u }}">x</a>', ['c' => false, 'u' => 'javascript:alert(1)']),
+            $this->render('<a href="{{ link|e(\'html_attr\') }}">x</a>', ['link' => self::JS]),
         );
     }
 
@@ -211,297 +165,195 @@ final class UrlAttributeCannotRunScriptTest extends TestCase
     }
 
     #[Test]
-    public function a_template_that_is_not_html_is_left_alone(): void
-    {
-        $this->twig->setLoader(new \Twig\Loader\ArrayLoader(['config.js.twig' => 'var src = "{{ u }}";']));
-
-        self::assertSame('var src = "javascript\\u003Aalert\\u00281\\u0029";', $this->twig->render('config.js.twig', ['u' => 'javascript:alert(1)']));
-    }
-
-    #[Test]
-    public function the_value_is_checked_whole_across_adjacent_prints(): void
-    {
-        // An empty first print, and a scheme split across prints or around
-        // the template's own colon: each part alone looks harmless.
-        self::assertSame('<a href="about:invalid">x</a>', $this->render('<a href="{{ a }}{{ b }}">x</a>', ['a' => '', 'b' => 'javascript:alert(1)']));
-        self::assertSame('<a href="about:invalid">x</a>', $this->render('<a href="{{ a }}{{ b }}">x</a>', ['a' => 'java', 'b' => 'script:alert(1)']));
-        self::assertSame('<a href="about:invalid">x</a>', $this->render('<a href="{{ s }}:{{ r }}">x</a>', ['s' => 'javascript', 'r' => 'alert(1)']));
-        self::assertSame(
-            '<a href="https://example.com/a?b=1&amp;c=2" class="k">x</a>',
-            $this->render('<a href="{{ base }}/{{ path }}" class="k">x</a>', ['base' => 'https://example.com', 'path' => 'a?b=1&c=2']),
-        );
-    }
-
-    #[Test]
-    public function href_in_a_paragraphs_text_is_not_an_attribute(): void
+    public function an_ordinary_url_is_printed_and_escaped_as_before(): void
     {
         self::assertSame(
-            '<p>Use href="javascript:alert(1)" here.</p>',
-            $this->render('<p>Use href="{{ label }}" here.</p>', ['label' => 'javascript:alert(1)']),
+            '<a href="https://example.com/?a=1&amp;b=&quot;2&quot;">x</a>',
+            $this->render('<a href="{{ link }}">x</a>', ['link' => 'https://example.com/?a=1&b="2"']),
         );
-    }
-
-    #[Test]
-    public function a_closing_bracket_inside_another_value_does_not_end_the_tag(): void
-    {
-        self::assertSame(
-            '<a title="1 > 0" href="about:invalid">x</a>',
-            $this->render('<a title="1 > 0" href="{{ url }}">x</a>', ['url' => 'javascript:alert(1)']),
-        );
-        self::assertSame(
-            '<a title=">" href="about:invalid">x</a>',
-            $this->render('<a title=">" href="{{ a }}{{ b }}">x</a>', ['a' => '', 'b' => 'javascript:alert(1)']),
-        );
-    }
-
-    #[Test]
-    public function href_inside_another_attributes_value_is_that_values_text(): void
-    {
-        self::assertSame(
-            "<p title='Use href=\"javascript:alert(1)\" here.'>Text</p>",
-            $this->render("<p title='Use href=\"{{ label }}\" here.'>Text</p>", ['label' => 'javascript:alert(1)']),
-        );
-    }
-
-    #[Test]
-    public function a_tag_inside_a_script_or_style_body_does_not_hide_the_next_attribute(): void
-    {
-        self::assertSame(
-            '<script>const s = \'<a href="\';</script><a href="about:invalid">x</a>',
-            $this->render('<script>const s = \'<a href="\';</script><a href="{{ url }}">x</a>', ['url' => 'javascript:alert(1)']),
-        );
-        self::assertSame(
-            '<STYLE>a[title="<b x=\'"]{}</style ><a href="about:invalid">x</a>',
-            $this->render('<STYLE>a[title="<b x=\'"]{}</style ><a href="{{ url }}">x</a>', ['url' => 'javascript:alert(1)']),
-        );
-        self::assertSame(
-            '<textarea><img alt="</textarea><a href="about:invalid">x</a>',
-            $this->render('<textarea><img alt="</textarea><a href="{{ url }}">x</a>', ['url' => 'javascript:alert(1)']),
-        );
-    }
-
-    #[Test]
-    public function a_script_elements_own_src_is_still_checked(): void
-    {
-        self::assertSame(
-            '<script src="about:invalid"></script>',
-            $this->render('<script src="{{ url }}"></script>', ['url' => 'javascript:alert(1)']),
-        );
-    }
-
-    #[Test]
-    public function an_unquoted_value_and_a_comment_are_read_right(): void
-    {
-        self::assertSame(
-            '<!-- <a href="x"> --><a href=about:invalid>x</a>',
-            $this->render('<!-- <a href="x"> --><a href={{ u }}>x</a>', ['u' => 'javascript:alert(1)']),
-        );
-    }
-
-    #[Test]
-    public function a_dynamic_attribute_before_src_keeps_the_element(): void
-    {
-        $svg = 'data:image/svg+xml;base64,PHN2Zy8+';
-
-        self::assertSame(
-            '<img alt="Logo" src="' . $svg . '">',
-            $this->render('<img alt="{{ alt }}" src="{{ u }}">', ['alt' => 'Logo', 'u' => $svg]),
-        );
-    }
-
-    #[Test]
-    public function a_value_with_a_block_inside_still_gets_the_first_print_checked(): void
-    {
-        self::assertSame(
-            '<a href="about:invalid">x</a>',
-            $this->render('<a href="{{ u }}{% if false %}?x{% endif %}">x</a>', ['u' => 'javascript:alert(1)']),
-        );
-    }
-
-    /** @return iterable<string, array{string, array<string, mixed>, string}> */
-    public static function valuesBuiltWithBlocks(): iterable
-    {
-        $js = 'javascript:alert(1)';
-        $inert = '<a href="about:invalid">x</a>';
-        yield 'a print inside an if' => ['<a href="{% if u %}{{ u }}{% endif %}">x</a>', ['u' => $js], $inert];
-        yield 'an if with an else' => ['<a href="{% if u %}{{ u }}{% else %}#{% endif %}">x</a>', ['u' => $js], $inert];
-        yield 'a block' => ['<a href="{% block l %}{{ u }}{% endblock %}">x</a>', ['u' => $js], $inert];
-        yield 'an apply' => ['<a href="{% apply trim %} {{ u }} {% endapply %}">x</a>', ['u' => $js], $inert];
-        yield 'a scheme split across loop turns' => ['<a href="{% for p in ps %}{{ p }}{% endfor %}">x</a>', ['ps' => ['java', 'script:alert(1)']], $inert];
-        yield 'a conditional attribute' => ['<a class="b" {% if u %}href="{{ u }}"{% endif %}>x</a>', ['u' => $js], '<a class="b" href="about:invalid">x</a>'];
-        yield 'a tag opened in two branches' => ['{% if s %}<a class="s"{% else %}<a{% endif %} href="{{ u }}">x</a>', ['s' => false, 'u' => $js], $inert];
-        yield 'an if that prints nothing first' => ['<a href="{% if abs %}{{ base }}{% endif %}{{ u }}">x</a>', ['abs' => false, 'base' => '', 'u' => $js], $inert];
-        yield 'a set first' => ['<a href="{% set q = 1 %}{{ u }}">x{{ q }}</a>', ['u' => $js], '<a href="about:invalid">x1</a>'];
-        yield 'an empty print, then a block' => ['<a href="{{ a }}{% if b %}{{ b }}{% endif %}">x</a>', ['a' => '', 'b' => $js], $inert];
-        yield 'a dynamic tag name' => ['<{{ tag }} href="{{ u }}">x</a>', ['tag' => 'a', 'u' => $js], $inert];
-        yield 'after an empty comment' => ['<!--><a href="{{ u }}">x</a>', ['u' => $js], '<!-->' . $inert];
-        yield 'after a comment closed with --!>' => ['<!-- a --!><a href="{{ u }}">x</a>', ['u' => $js], '<!-- a --!>' . $inert];
-        yield 'inside noscript' => ['<noscript><a href="{{ u }}">x</a></noscript>', ['u' => $js], '<noscript>' . $inert . '</noscript>'];
-        yield 'a quote closed in both branches, nothing after' => ['<a href="{{ u }}{% if c %}">x{% else %}">y{% endif %}</a>', ['c' => true, 'u' => $js], $inert];
-        yield 'object data' => ['<object data="{{ u }}"></object>', ['u' => 'data:text/html,<script>alert(1)</script>'], '<object data="about:invalid"></object>'];
-        yield 'data on an element named by a print' => ['<{{ t }} data="{{ u }}"></object>', ['t' => 'object', 'u' => 'data:text/html,<b>'], '<object data="about:invalid"></object>'];
-    }
-
-    /** @param array<string, mixed> $context */
-    #[Test]
-    #[DataProvider('valuesBuiltWithBlocks')]
-    public function a_value_built_with_blocks_is_checked_whole(string $source, array $context, string $expected): void
-    {
-        self::assertSame($expected, $this->render($source, $context));
-    }
-
-    #[Test]
-    public function data_is_a_url_only_on_object(): void
-    {
-        self::assertSame(
-            '<x-preview data="data:text/html,example"></x-preview>',
-            $this->render('<x-preview data="{{ v }}"></x-preview>', ['v' => 'data:text/html,example']),
-        );
-    }
-
-    #[Test]
-    public function branches_that_open_different_elements_get_no_exemption_of_either(): void
-    {
-        $svg = 'data:image/svg+xml;base64,PHN2Zy8+';
-        $source = '{% if e %}<img{% else %}<embed{% endif %} src="{{ u }}">';
-
-        self::assertSame('<embed src="about:invalid">', $this->render($source, ['e' => false, 'u' => $svg]));
-        // The price: the image branch loses its SVG too. A PNG still shows.
-        self::assertSame('<img src="about:invalid">', $this->render($source, ['e' => true, 'u' => $svg]));
-        self::assertSame('<img src="data:image/png;base64,AAAA">', $this->render($source, ['e' => true, 'u' => 'data:image/png;base64,AAAA']));
-        self::assertSame(
-            '<object data="about:invalid"></object>',
-            $this->render('{% if o %}<object{% else %}<div{% endif %} data="{{ u }}"></object>', ['o' => true, 'u' => 'data:text/html,<b>']),
-        );
-    }
-
-    /** @return iterable<string, array{string, string}> */
-    public static function templatesThatDoNotCompile(): iterable
-    {
-        // HTML ignores the slash: the script body would hide the href after it.
-        yield 'a self-closing script in html' => [
-            "<p>a</p>\n<script/>var s='<a href=\"';</script><a href=\"{{ u }}\">x</a>",
-            'Write <script></script> in "%s" at line 2.',
-        ];
-        yield 'a self-closing textarea in html' => [
-            '<textarea/><a href="{{ u }}"></textarea>',
-            'Write <textarea></textarea> in "%s" at line 1.',
-        ];
-        // Inside <svg> the slash is honoured, except under an HTML integration
-        // point: refused everywhere rather than told apart.
-        yield 'a self-closing script under a foreignObject' => [
-            "<svg><foreignObject><script/>var s='<a href=\"';</script><a href=\"{{ u }}\">x</a></foreignObject></svg>",
-            'Write <script></script> in "%s" at line 1.',
-        ];
-        yield 'a self-closing script in svg' => [
-            '<svg><script href="/a.js"/></svg><a href="{{ u }}">x</a>',
-            'Write <script></script> in "%s" at line 1.',
-        ];
-        yield 'a self-closing script after the svg closed' => [
-            '<svg><script/></svg><script src="/a.js"/><a href="{{ u }}">x</a>',
-            'Write <script></script> in "%s" at line 1.',
-        ];
-        // Closed or not depends on what the print renders.
-        yield 'a closing script tag a print may finish' => [
-            "<script>\n0\n</scr{{ suffix }}><a href=\"{{ u }}\">x</a>",
-            'Write the closing tag whole (</script>), or keep "</" and the print apart in "%s" at line 3.',
-        ];
-        yield 'a closing tag named by a print' => [
-            '<textarea></{{ t }}><a href="{{ u }}"></textarea>',
-            'Write the closing tag whole (</textarea>), or keep "</" and the print apart in "%s" at line 1.',
-        ];
-        // The macros would be imported into the capture and lost after it.
-        yield 'an import inside the value' => [
-            "{% macro label() %}L{% endmacro %}\n<a href=\"{% import _self as labels %}{{ u }}\">x</a>{{ labels.label() }}",
-            'An {%% import %%} or {%% from %%} inside the value of "href" is not seen after it: the value is rendered apart to be checked. Move it before the tag in "%s" at line 2.',
-        ];
-        yield 'a from inside the value' => [
-            '{% macro label() %}L{% endmacro %}<form action="{% from _self import label %}{{ u }}">{{ label() }}</form>',
-            'inside the value of "action" is not seen after it: the value is rendered apart to be checked. Move it before the tag in "%s" at line 1.',
-        ];
-        // The capture would run on to the quote of title and swallow the markup between.
-        yield 'a value closed in a nested if, with a quote after it' => [
-            '<a href="{{ u }}{% if c %}">yes{% else %}">no{% endif %}</a><p title="tail">x</p>',
-            'Open and close the value in the same block: put the block inside the quotes, or the whole attribute inside the block in "%s" at line 1.',
-        ];
-        // After the if, `{{ u }}` is the value of title in one branch and of href in the other.
-        $fix = 'Write the whole attribute, name and both quotes, in each branch in "%s" at line 2.';
-        yield 'branches inside the values of different attributes' => [
-            "<p>a</p>\n<a {% if c %}title=\"{% else %}href=\"{% endif %}{{ u }}\">x</a>",
-            '(inside title="..."; inside href="...")%A' . $fix,
-        ];
-        yield 'one branch inside a value, the other not' => [
-            "<p>a</p>\n<a class=\"b\" {% if c %}href=\"{{ u }}{% endif %}\">x</a>",
-            '(inside href="..."; between attributes)%A' . $fix,
-        ];
-        yield 'branches inside values with different quotes' => [
-            "<p>a</p>\n<a {% if c %}href=\"{% else %}href='{% endif %}{{ u }}\">x</a>",
-            '(inside href="..."; inside href=\'...\')%A' . $fix,
-        ];
-        yield 'one branch after the equals sign, the other inside the quotes' => [
-            "<p>a</p>\n<a {% if c %}href={% else %}href=\"{% endif %}{{ u }}>x</a>",
-            '(right after href=; inside href="...")%A' . $fix,
-        ];
-        yield 'an attribute name that depends on the branch' => [
-            "<p>a</p>\n<a {% if c %}title{% else %}href{% endif %}=\"{{ u }}\">x</a>",
-            'The attribute name before "=" depends on the branch of an {%% if %%}%AWrite the whole attribute, name and quoted value, in each branch in "%s" at line 2.',
-        ];
-    }
-
-    #[Test]
-    public function branches_between_attributes_may_differ(): void
-    {
-        self::assertSame(
-            '<input disabled class="a" value="x"><a  href="about:invalid">x</a>',
-            $this->render(
-                '<input {% if c %}checked{% else %}disabled{% endif %} class="{% if c %}b{% else %}a{% endif %}" value="{% if c %}{% else %}x{% endif %}">'
-                . '<a {% if c %}hidden{% endif %} href="{{ u }}">x</a>',
-                ['c' => false, 'u' => 'javascript:alert(1)'],
-            ),
-        );
-    }
-
-    #[Test]
-    #[DataProvider('templatesThatDoNotCompile')]
-    public function a_template_that_cannot_be_read_one_way_is_refused_with_the_line_and_the_fix(string $source, string $message): void
-    {
-        try {
-            $html = $this->render($source, ['u' => '/help', 'c' => true, 'suffix' => 'ipt', 't' => 'textarea']);
-        } catch (\Twig\Error\SyntaxError $e) {
-            self::assertStringMatchesFormat('%A' . $message, $e->getMessage());
-
-            return;
-        }
-
-        self::fail('Compiled and rendered: ' . $html);
-    }
-
-    #[Test]
-    public function an_import_before_the_tag_is_seen_after_the_value(): void
-    {
-        self::assertSame(
-            '<a href="/help">x</a>L',
-            $this->render(
-                '{% macro label() %}L{% endmacro %}{% import _self as labels %}<a href="{{ u }}">x</a>{{ labels.label() }}',
-                ['u' => '/help'],
-            ),
-        );
-    }
-
-    #[Test]
-    public function a_value_built_with_blocks_keeps_a_good_url(): void
-    {
-        self::assertSame(
-            '<a href="/p?a=1&amp;b=2">x</a>',
-            $this->render('<a href="{% if u %}{{ u }}{% else %}#{% endif %}">x</a>', ['u' => '/p?a=1&b=2']),
-        );
+        self::assertSame('<a href="/users/7">x</a>', $this->render('<a href="{{ link }}">x</a>', ['link' => '/users/7']));
+        self::assertSame('<a href="">x</a>', $this->render('<a href="{{ link }}">x</a>', ['link' => null]));
         self::assertSame(
             '<a class="b" href="https://e.com/x">x</a>',
             $this->render('<a class="b" {% if u %}href="{{ u }}"{% endif %}>x</a>', ['u' => 'https://e.com/x']),
         );
+    }
+
+    #[Test]
+    public function a_media_or_download_data_url_keeps_its_value(): void
+    {
         self::assertSame(
-            '<a href="#">x</a>',
-            $this->render('<a href="{% if u %}{{ u }}{% else %}#{% endif %}">x</a>', ['u' => '']),
+            '<img src="data:image/png;base64,AAAA">',
+            $this->render('<img src="{{ u }}">', ['u' => 'data:image/png;base64,AAAA']),
+        );
+        self::assertSame(
+            '<a href="data:text/csv;charset=utf-8,a%2Cb" download>x</a>',
+            $this->render('<a href="{{ u }}" download>x</a>', ['u' => 'data:text/csv;charset=utf-8,a%2Cb']),
+        );
+        self::assertSame(
+            '<a href="data:application/pdf;base64,AAAA">x</a>',
+            $this->render('<a href="{{ u }}">x</a>', ['u' => 'data:application/pdf;base64,AAAA']),
+        );
+    }
+
+    #[Test]
+    public function a_value_marked_safe_is_not_escaped_twice(): void
+    {
+        self::assertSame(
+            '<a href="/a?x=1&amp;y=2">x</a>',
+            $this->render('<a href="{{ link }}">x</a>', ['link' => new Markup('/a?x=1&amp;y=2', 'UTF-8')]),
+        );
+    }
+
+    #[Test]
+    public function a_literal_branch_of_a_ternary_is_not_escaped_twice(): void
+    {
+        self::assertSame(
+            '<a href="/a?x=1&amp;y=2">x</a>',
+            $this->render('<a href="{{ c ? "/a?x=1&amp;y=2" : u }}">x</a>', ['c' => true, 'u' => '/b']),
+        );
+        self::assertSame(
+            '<a href="about:invalid">x</a>',
+            $this->render('<a href="{{ c ? "/a" : u }}">x</a>', ['c' => false, 'u' => self::JS]),
+        );
+    }
+
+    #[Test]
+    public function a_value_that_starts_with_the_templates_own_text_is_left_alone(): void
+    {
+        // The prefix already sets the scheme (whitespace does not, but then
+        // the print does not follow the opener: by hand); title is not a URL.
+        self::assertSame(
+            '<a href="/u/javascript:x" title="javascript:x" data-href="javascript:x">x</a>',
+            $this->render('<a href="/u/{{ v }}" title="{{ v }}" data-href="{{ v }}">x</a>', ['v' => 'javascript:x']),
+        );
+    }
+
+    #[Test]
+    public function a_template_that_is_not_html_is_left_alone(): void
+    {
+        $this->twig->setLoader(new \Twig\Loader\ArrayLoader(['config.js.twig' => 'var o = { href="{{ u }}" };']));
+
+        self::assertSame(
+            'var o = { href="javascript\\u003Aalert\\u00281\\u0029" };',
+            $this->twig->render('config.js.twig', ['u' => self::JS]),
+        );
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function svgWhereTheElementShows(): iterable
+    {
+        $svg = self::SVG;
+        yield 'img src' => ['<img src="{{ u }}">', '<img src="' . $svg . '">'];
+        yield 'img src after written attributes' => ['<img alt="" class=logo loading=\'lazy\' src="{{ u }}">', '<img alt="" class=logo loading=\'lazy\' src="' . $svg . '">'];
+        yield 'source src' => ['<source src="{{ u }}">', '<source src="' . $svg . '">'];
+        yield 'link href' => ['<link rel="icon" href="{{ u }}">', '<link rel="icon" href="' . $svg . '">'];
+        yield 'poster, element or not' => ['<video {{ a }} poster="{{ u }}"></video>', '<video  poster="' . $svg . '"></video>'];
+        // Navigated to or framed, an SVG runs its script.
+        yield 'a href' => ['<a href="{{ u }}">x</a>', '<a href="about:invalid">x</a>'];
+        yield 'iframe src' => ['<iframe src="{{ u }}"></iframe>', '<iframe src="about:invalid"></iframe>'];
+        yield 'embed src' => ['<embed src="{{ u }}">', '<embed src="about:invalid">'];
+        // The element is not in the text before the print: strict.
+        yield 'img with a printed attribute before src' => ['<img alt="{{ a }}" src="{{ u }}">', '<img alt="" src="about:invalid">'];
+        yield 'img opened in an if' => ['{% if true %}<img{% endif %} src="{{ u }}">', '<img src="about:invalid">'];
+        yield 'an element named by a print' => ['<{{ t }} src="{{ u }}">', '<img src="about:invalid">'];
+        yield 'a tag closed before the opener' => ['<img alt="a"> src="{{ u }}"', '<img alt="a"> src="about:invalid"'];
+        // `<img` in the text of another value is not the element.
+        yield 'img spelled inside a value of an embed' => ['<embed title="{{ a }}" alt="<img " src="{{ u }}">', '<embed title="" alt="<img " src="about:invalid">'];
+        yield 'img spelled inside a value cut by a print' => ['<embed title="{{ a }}<img x=" src="{{ u }}">', '<embed title="<img x=" src="about:invalid">'];
+        yield 'the element is the first tag opened' => ['<a <link href="{{ u }}">x</a>', '<a <link href="about:invalid">x</a>'];
+    }
+
+    #[Test]
+    #[DataProvider('svgWhereTheElementShows')]
+    public function an_svg_passes_only_where_the_text_shows_an_element_that_displays_it(string $source, string $expected): void
+    {
+        self::assertSame($expected, $this->render($source, ['u' => self::SVG, 'a' => '', 't' => 'img']));
+    }
+
+    #[Test]
+    public function a_png_shows_whether_the_element_is_known_or_not(): void
+    {
+        self::assertSame(
+            '<img alt="Logo" src="data:image/png;base64,AAAA">',
+            $this->render('<img alt="{{ alt }}" src="{{ u }}">', ['alt' => 'Logo', 'u' => 'data:image/png;base64,AAAA']),
+        );
+    }
+
+    #[Test]
+    public function data_is_a_url_on_object_and_on_an_element_the_text_does_not_show(): void
+    {
+        $html = 'data:text/html,example';
+
+        self::assertSame('<object data="about:invalid"></object>', $this->render('<object data="{{ v }}"></object>', ['v' => $html]));
+        self::assertSame(
+            '<object data="about:invalid"></object>',
+            $this->render('<{{ t }} data="{{ v }}"></object>', ['t' => 'object', 'v' => $html]),
+        );
+        self::assertSame(
+            '<object type="text/html" data="about:invalid"></object>',
+            $this->render('<object type="{{ t }}" data="{{ v }}"></object>', ['t' => 'text/html', 'v' => $html]),
+        );
+        self::assertSame(
+            '<x-preview data="data:text/html,example"></x-preview>',
+            $this->render('<x-preview data="{{ v }}"></x-preview>', ['v' => $html]),
+        );
+        self::assertSame(
+            '<div class="c" data="data:text/html,example" data-x="data:text/html,example"></div>',
+            $this->render('<div class="c" data="{{ v }}" data-x="{{ v }}"></div>', ['v' => $html]),
+        );
+    }
+
+    #[Test]
+    public function text_that_only_looks_like_an_opener_is_filtered_too_and_a_plain_value_stays(): void
+    {
+        // Accepted over-filtering: the rule reads no HTML. Only a value that
+        // is itself a script URL changes.
+        self::assertSame(
+            '<p>Use href="about:invalid" here.</p>',
+            $this->render('<p>Use href="{{ label }}" here.</p>', ['label' => self::JS]),
+        );
+        self::assertSame(
+            '<p>Use href="/docs" here.</p><!-- src="logo.png" --><textarea>action=/go</textarea>',
+            $this->render(
+                '<p>Use href="{{ a }}" here.</p><!-- src="{{ b }}" --><textarea>action={{ c }}</textarea>',
+                ['a' => '/docs', 'b' => 'logo.png', 'c' => '/go'],
+            ),
+        );
+    }
+
+    #[Test]
+    public function the_filter_by_hand_covers_a_value_the_rule_does_not_reach(): void
+    {
+        // The start of the value comes from an {% if %}: not after the opener.
+        self::assertSame(
+            '<a href="about:invalid">x</a>',
+            $this->render('<a href="{% if true %}{{ link|semitexa_safe_url }}{% endif %}">x</a>', ['link' => self::JS]),
+        );
+        self::assertSame(
+            '<a href="about:invalid">x</a>',
+            $this->render('<a href="{{ link|semitexa_safe_url }}">x</a>', ['link' => self::JS]),
+        );
+        self::assertSame(
+            '<img alt="a" src="' . self::SVG . '">',
+            $this->render('<img alt="{{ a }}" src="{{ u|semitexa_safe_url(true) }}">', ['a' => 'a', 'u' => self::SVG]),
+        );
+        self::assertSame(SafeUrl::INERT, SafeUrl::filter(self::JS));
+        self::assertSame(SafeUrl::INERT, SafeUrl::filter(self::SVG));
+        self::assertSame(self::SVG, SafeUrl::filter(self::SVG, true));
+        self::assertSame(7, SafeUrl::filter(7));
+    }
+
+    #[Test]
+    public function an_import_and_a_macro_around_the_attribute_work_as_before(): void
+    {
+        self::assertSame(
+            '<a href="about:invalid">x</a>L<a href="about:invalid">m</a>',
+            $this->render(
+                '{% macro label() %}L{% endmacro %}{% macro link(u) %}<a href="{{ u }}">m</a>{% endmacro %}'
+                . '<a href="{% import _self as m %}{{ u|semitexa_safe_url }}">x</a>{{ m.label() }}{{ m.link(u) }}',
+                ['u' => self::JS],
+            ),
         );
     }
 

@@ -186,17 +186,14 @@ final class UrlAttributeCannotRunScriptTest extends TestCase
             '<img src="data:image/png;base64,AAAA">',
             $this->render('<img src="{{ u }}">', ['u' => 'data:image/png;base64,AAAA']),
         );
+        // A text or PDF data: URL is a link's target only when the template says so.
         self::assertSame(
             '<a href="data:text/csv;charset=utf-8,a%2Cb" download>x</a>',
-            $this->render('<a href="{{ u }}" download>x</a>', ['u' => 'data:text/csv;charset=utf-8,a%2Cb']),
+            $this->render('<a href="{{ u|semitexa_safe_url(false, true) }}" download>x</a>', ['u' => 'data:text/csv;charset=utf-8,a%2Cb']),
         );
         self::assertSame(
-            '<a href="data:application/pdf;base64,AAAA">x</a>',
+            '<a href="about:invalid">x</a>',
             $this->render('<a href="{{ u }}">x</a>', ['u' => 'data:application/pdf;base64,AAAA']),
-        );
-        self::assertSame(
-            '<area href="data:text/plain,notes">',
-            $this->render('<area href="{{ u }}">', ['u' => 'data:text/plain,notes']),
         );
     }
 
@@ -232,6 +229,11 @@ final class UrlAttributeCannotRunScriptTest extends TestCase
     #[Test]
     public function a_tag_spelled_inside_another_tag_leaves_the_element_unknown(): void
     {
+        // A quote left open by an earlier print: still filtered, the element is never read.
+        self::assertSame(
+            '<p title="x"<object a="><b c="" data="about:invalid"></object>',
+            $this->render('<p title="{{ t }}"<object a="><b c="" data="{{ u }}"></object>', ['t' => 'x', 'u' => 'data:text/html,x']),
+        );
         // The `>` is inside a's value: a parser opens <object>, and `"` is an attribute.
         self::assertSame(
             '<object a="><b c="" data="about:invalid"></object>',
@@ -296,13 +298,14 @@ final class UrlAttributeCannotRunScriptTest extends TestCase
     }
 
     /** @return iterable<string, array{string, string}> */
-    public static function svgWhereTheElementShows(): iterable
+    public static function svgOnlyInAPoster(): iterable
     {
         $svg = self::SVG;
-        yield 'img src' => ['<img src="{{ u }}">', '<img src="' . $svg . '">'];
-        yield 'img src after written attributes' => ['<img alt="" class=logo loading=\'lazy\' src="{{ u }}">', '<img alt="" class=logo loading=\'lazy\' src="' . $svg . '">'];
-        yield 'source src' => ['<source src="{{ u }}">', '<source src="' . $svg . '">'];
-        yield 'link href' => ['<link rel="icon" href="{{ u }}">', '<link rel="icon" href="' . $svg . '">'];
+        // The element is never read: an image's src gets the strict check too.
+        yield 'img src' => ['<img src="{{ u }}">', '<img src="about:invalid">'];
+        yield 'img src after written attributes' => ['<img alt="" class=logo loading=\'lazy\' src="{{ u }}">', '<img alt="" class=logo loading=\'lazy\' src="about:invalid">'];
+        yield 'source src' => ['<source src="{{ u }}">', '<source src="about:invalid">'];
+        yield 'link href' => ['<link rel="icon" href="{{ u }}">', '<link rel="icon" href="about:invalid">'];
         yield 'poster, element or not' => ['<video {{ a }} poster="{{ u }}"></video>', '<video  poster="' . $svg . '"></video>'];
         // Navigated to or framed, an SVG runs its script.
         yield 'a href' => ['<a href="{{ u }}">x</a>', '<a href="about:invalid">x</a>'];
@@ -320,8 +323,8 @@ final class UrlAttributeCannotRunScriptTest extends TestCase
     }
 
     #[Test]
-    #[DataProvider('svgWhereTheElementShows')]
-    public function an_svg_passes_only_where_the_text_shows_an_element_that_displays_it(string $source, string $expected): void
+    #[DataProvider('svgOnlyInAPoster')]
+    public function an_svg_passes_only_in_a_poster(string $source, string $expected): void
     {
         self::assertSame($expected, $this->render($source, ['u' => self::SVG, 'a' => '', 't' => 'img']));
     }
@@ -336,7 +339,7 @@ final class UrlAttributeCannotRunScriptTest extends TestCase
     }
 
     #[Test]
-    public function data_is_a_url_on_object_and_on_an_element_the_text_does_not_show(): void
+    public function data_is_a_url_attribute_on_every_element(): void
     {
         $html = 'data:text/html,example';
 
@@ -349,12 +352,13 @@ final class UrlAttributeCannotRunScriptTest extends TestCase
             '<object type="text/html" data="about:invalid"></object>',
             $this->render('<object type="{{ t }}" data="{{ v }}"></object>', ['t' => 'text/html', 'v' => $html]),
         );
+        // `data` counts on every element: only a script URL is changed.
         self::assertSame(
-            '<x-preview data="data:text/html,example"></x-preview>',
+            '<x-preview data="about:invalid"></x-preview>',
             $this->render('<x-preview data="{{ v }}"></x-preview>', ['v' => $html]),
         );
         self::assertSame(
-            '<div class="c" data="data:text/html,example" data-x="data:text/html,example"></div>',
+            '<div class="c" data="about:invalid" data-x="data:text/html,example"></div>',
             $this->render('<div class="c" data="{{ v }}" data-x="{{ v }}"></div>', ['v' => $html]),
         );
     }

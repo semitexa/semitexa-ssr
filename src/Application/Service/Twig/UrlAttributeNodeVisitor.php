@@ -37,10 +37,12 @@ use Twig\TwigFilter;
  * all: inside a script, a comment, a textarea or a paragraph. That is
  * accepted: the filter changes only a value that is itself a script URL.
  *
- * The element is known only when the same text holds its `<name` and the
- * attributes after it up to this one; then the src of an image-like element,
- * a poster and a <link href> may show an SVG `data:` URL, and `data` counts
- * only on <object>. An element that is not known gets the strict check.
+ * The element is never read: which tag a parser opens cannot be told from
+ * a slice of template text without modelling HTML. So every filtered value
+ * gets the same strict check, `data` counts on any element, and only
+ * `poster` (always an image) may show an SVG `data:` URL. An <img src> that
+ * shows an SVG `data:` URL writes `|semitexa_safe_url(true)`, a link to a
+ * text or PDF `data:` URL `|semitexa_safe_url(false, true)`.
  *
  * Outside the rule, and in need of `|semitexa_safe_url` by hand:
  *  - a value put together from several prints (`href="{{ scheme }}:{{ rest }}"`,
@@ -59,18 +61,6 @@ final class UrlAttributeNodeVisitor implements NodeVisitorInterface
 
     /** The text right before a print that starts a URL attribute's value. */
     private const OPENER = '/(?:^|\s)(' . self::URL_ATTRIBUTES . ')\s*=\s*["\']?\z/i';
-
-    /**
-     * The same opener with its element in sight: `<name`, whole attributes
-     * (no `>` anywhere, quotes paired), then the URL attribute. Matched only
-     * against the text from the one `<` after the last `>`.
-     */
-    private const ELEMENT = '/^<([a-z][a-z0-9:-]*)'
-        . '(?:[\s\/]++[^\s"\'>\/=]++(?:\s*+=\s*+(?:"[^">]*+"|\'[^\'>]*+\'|[^\s"\'>]++))?+)*?'
-        . '\s++(?:' . self::URL_ATTRIBUTES . ')\s*+=\s*+["\']?+\z/i';
-
-    /** Elements whose src only displays media: an SVG there cannot run script. */
-    private const MEDIA_ELEMENTS = ['img', 'source', 'video', 'audio', 'track', 'input'];
 
     private bool $html = true;
 
@@ -117,35 +107,17 @@ final class UrlAttributeNodeVisitor implements NodeVisitorInterface
         if (!is_string($text) || !$expr instanceof AbstractExpression || preg_match(self::OPENER, $text, $m) !== 1) {
             return;
         }
-        $attribute = strtolower($m[1]);
-        // null: the text does not show the element this attribute is on. It is
-        // ambiguous, and so unknown, when a second `<` follows the last `>`
-        // (`<a <link href=`) or that `>` may sit inside a quoted value: an odd
-        // number of either quote before it (`<object a="><b c="" data=`).
-        $p = strrpos($text, '>');
-        $head = $p === false ? '' : substr($text, 0, $p + 1);
-        $tail = $p === false ? $text : substr($text, $p + 1);
-        $open = strpos($tail, '<');
-        $element = $open !== false && substr_count($tail, '<') === 1
-            && substr_count($head, '"') % 2 === 0 && substr_count($head, "'") % 2 === 0
-            && preg_match(self::ELEMENT, substr($tail, $open), $m) === 1
-            ? strtolower($m[1])
-            : null;
-        if ($attribute === 'data' && $element !== null && $element !== 'object') {
-            return;
-        }
-
-        $download = $attribute === 'href' && ($element === 'a' || $element === 'area');
-        $print->setNode('expr', $this->wrap($expr, $filter, $this->isMedia($element, $attribute), $download));
+        // A poster is always an image: an SVG there is displayed, never run.
+        $print->setNode('expr', $this->wrap($expr, $filter, strtolower($m[1]) === 'poster'));
     }
 
-    private function wrap(AbstractExpression $expr, TwigFilter $filter, bool $media, bool $download): AbstractExpression
+    private function wrap(AbstractExpression $expr, TwigFilter $filter, bool $media): AbstractExpression
     {
         if ($expr instanceof OperatorEscapeInterface) {
             foreach ($expr->getOperandNamesToEscape() as $name) {
                 $operand = $expr->getNode($name);
                 if ($operand instanceof AbstractExpression) {
-                    $expr->setNode($name, $this->wrap($operand, $filter, $media, $download));
+                    $expr->setNode($name, $this->wrap($operand, $filter, $media));
                 }
             }
 
@@ -155,26 +127,11 @@ final class UrlAttributeNodeVisitor implements NodeVisitorInterface
             return $expr;
         }
 
-        $line = $expr->getTemplateLine();
-        $arguments = match (true) {
-            $download => new Nodes([new ConstantExpression(false, $line), new ConstantExpression(true, $line)]),
-            $media => new Nodes([new ConstantExpression(true, $line)]),
-            default => new EmptyNode(),
-        };
+        $arguments = $media
+            ? new Nodes([new ConstantExpression(true, $expr->getTemplateLine())])
+            : new EmptyNode();
 
         return new FilterExpression($expr, $filter, $arguments, $expr->getTemplateLine());
-    }
-
-    /** `src` of an <img>, <source>, <video>, ..., `href` of a <link>, or any `poster`: the URL is only displayed. */
-    private function isMedia(?string $element, string $attribute): bool
-    {
-        return match ($attribute) {
-            'poster' => true,
-            // <link href> is an icon or a stylesheet: fetched, never navigated to.
-            'href' => $element === 'link',
-            'src' => in_array($element, self::MEDIA_ELEMENTS, true),
-            default => false,
-        };
     }
 
     private function alreadyFiltered(AbstractExpression $expr): bool

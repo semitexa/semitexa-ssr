@@ -229,6 +229,16 @@ final class UrlAttributeCannotRunScriptTest extends TestCase
             "<img src=\"data:im\tage/png;base64,AAAA\">",
             $this->render('<img src="{{ u }}">', ['u' => "data:im\tage/png;base64,AAAA"]),
         );
+        // An escaped value reaches the browser as written: the entity is text
+        // there, the type is invalid and a fetch serves text/plain.
+        self::assertSame(
+            '<script src="about:invalid"></script>',
+            $this->render('<script src="{{ u }}"></script>', ['u' => 'data:image&sol;png,x']),
+        );
+        self::assertSame(
+            '<script src="about:invalid"></script>',
+            $this->render('<script src="{{ u }}"></script>', ['u' => 'data:image&#47;png,x']),
+        );
         // A media data: URL is never run, not even as a script's src.
         self::assertSame(
             '<script src="data:image/png;base64,AAAA"></script>',

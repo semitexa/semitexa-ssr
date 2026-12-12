@@ -54,10 +54,14 @@ final class HtmlAttributeState
     /** The tag being read has a `/` before its `>`. */
     private bool $selfClosing = false;
 
+    /** A raw-text body's text ended on the start of its closing tag (`</scr`). */
+    private bool $closingSplit = false;
+
     public function scan(string $text): void
     {
         $length = strlen($text);
         $this->openBracket = false;
+        $this->closingSplit = false;
         for ($i = 0; $i < $length; $i++) {
             $c = $text[$i];
             switch ($this->state) {
@@ -153,6 +157,12 @@ final class HtmlAttributeState
                     break;
             }
         }
+        // `</scr{{ x }}>`: the print may finish the closing tag. Taken as
+        // closed, so the attributes after it are still read.
+        if ($this->state === self::RAW && preg_match('#</([a-zA-Z]*)$#', $text, $m) === 1
+            && str_starts_with($this->rawTag, strtolower($m[1]))) {
+            $this->closingSplit = true;
+        }
     }
 
     /** The `>` of a tag: a raw-text element's body follows, else plain HTML. */
@@ -200,12 +210,17 @@ final class HtmlAttributeState
             $this->quote = '';
             $this->valueStarted = false;
             $this->state = self::UNQUOTED;
+        } elseif ($this->state === self::RAW && $this->closingSplit) {
+            $this->rawTag = '';
+            $this->tag = '';
+            $this->state = self::TAG;
         } elseif ($this->state === self::OUT && $this->openBracket) {
             $this->tag = '?';
             $this->selfClosing = false;
             $this->state = self::TAG;
         }
         $this->openBracket = false;
+        $this->closingSplit = false;
     }
 
     /**

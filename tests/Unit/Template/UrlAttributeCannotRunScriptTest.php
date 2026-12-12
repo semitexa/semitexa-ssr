@@ -337,6 +337,8 @@ final class UrlAttributeCannotRunScriptTest extends TestCase
         yield 'after a comment closed with --!>' => ['<!-- a --!><a href="{{ u }}">x</a>', ['u' => $js]];
         yield 'after a self-closing svg script' => ['<svg><script href="/a.js"/></svg><a href="{{ u }}">x</a>', ['u' => $js]];
         yield 'inside noscript' => ['<noscript><a href="{{ u }}">x</a></noscript>', ['u' => $js]];
+        yield 'a closing script tag finished by a print' => ['<script>0</scr{{ suffix }}><a href="{{ u }}">x</a>', ['suffix' => 'ipt', 'u' => $js]];
+        yield 'a closing tag named by a print' => ['<style>a{}</{{ t }}><a href="{{ u }}">x</a>', ['t' => 'style', 'u' => $js]];
         yield 'object data' => ['<object data="{{ u }}"></object>', ['u' => 'data:text/html,<script>alert(1)</script>']];
     }
 

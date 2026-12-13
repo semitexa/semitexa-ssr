@@ -5,7 +5,7 @@ Changes to `semitexa/ssr` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
-## Unreleased
+## 2026.12.13.1727 — 2026-12-13
 
 ### Security
 - A value printed right after the opener of a URL attribute (`href="{{ link }}"`, also single-quoted or unquoted; `href`, `src`, `action`, `formaction`, `xlink:href`, `poster`, `cite`, `background`, `ping`, `<object data>`) can no longer run script: `javascript:`, `vbscript:` and a `data:` URL a browser could run (HTML, SVG, XML, script) render as `about:invalid`. Autoescape never stopped these, since `javascript:` needs no quote.

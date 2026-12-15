@@ -7,7 +7,11 @@ namespace Semitexa\Ssr\Tests\Unit\Async;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
+use Semitexa\Ssr\Application\Service\Async\AsyncResourceSseServer;
+use Semitexa\Ssr\Application\Service\Async\SseServer;
+use Semitexa\Ssr\Application\Service\Async\SseSessionRegistry;
 use Semitexa\Ssr\Application\Service\Async\SseWorkerTables;
+use Semitexa\Ssr\Domain\Contract\SseSessionQueueInterface;
 use Swoole\Http\Server;
 use Swoole\Table;
 
@@ -88,6 +92,46 @@ final class SseWorkerTablesFullTableTest extends TestCase
         self::assertGreaterThan(0, $queued);
         self::assertLessThan(10_000, $queued, 'a full table refused one');
         self::assertSame($queued, $pending->count());
+    }
+
+    /**
+     * CodeRabbit, ssr#223: a frame the full pending table refused went to the
+     * session's buffer, which a reconnect replays before the pending rows, so
+     * it arrived ahead of older frames. With a pending table, deliver() drops
+     * a refused frame instead.
+     */
+    #[Test]
+    public function deliver_buffers_no_frame_the_full_pending_table_refused(): void
+    {
+        $server = AsyncResourceSseServer::instance();
+        $slots = [];
+        foreach (['workerTables', 'redisSessionQueue', 'sessionRegistry'] as $name) {
+            $slots[$name] = new \ReflectionProperty(SseServer::class, $name);
+        }
+        $before = array_map(static fn (\ReflectionProperty $slot): mixed => $slot->getValue($server), $slots);
+        try {
+            $pending = self::table(['session_id' => 32, 'payload' => 64]);
+            $tables = new SseWorkerTables();
+            $tables->setTables(self::table(['worker_id' => 0, 'connection' => 16, 'opened_seq' => 0]), self::table(['session_id' => 32, 'worker_id' => 0, 'payload' => 64]), $pending);
+            $redis = self::createStub(SseSessionQueueInterface::class);
+            $redis->method('tryPush')->willReturn(false);
+            $registry = new SseSessionRegistry();
+            $slots['workerTables']->setValue($server, $tables);
+            $slots['redisSessionQueue']->setValue($server, $redis);
+            $slots['sessionRegistry']->setValue($server, $registry);
+
+            for ($i = 0; $i < 200; $i++) {
+                $server->deliver('sse_gone', ['n' => $i]);
+            }
+
+            self::assertGreaterThan(0, $pending->count(), 'the pending table took frames');
+            self::assertLessThan(200, $pending->count(), 'and was full before the last');
+            self::assertSame([], $registry->buffered('sse_gone'), 'no newer frame waits in the buffer to overtake them');
+        } finally {
+            foreach ($slots as $name => $slot) {
+                $slot->setValue($server, $before[$name]);
+            }
+        }
     }
 
     /** @param array<string, int> $columns a size, or 0 for an int column */

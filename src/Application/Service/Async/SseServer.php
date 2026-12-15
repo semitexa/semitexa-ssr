@@ -1254,19 +1254,19 @@ final class SseServer implements FeedStreamSinkInterface
         $tables = $this->workerTables();
         if ($tables->canRouteCrossWorker()) {
             $targetWorkerId = $tables->ownerWorkerId($sessionId);
-            if (
-                $targetWorkerId !== null
-                && $targetWorkerId !== $tables->currentWorkerId()
-                && $tables->queueForWorker($sessionId, $targetWorkerId, $data)
-            ) {
+            // Owned elsewhere: a frame a full table refuses is dropped and said, not parked
+            // where only a reconnect reads it, after the frames that followed it.
+            if ($targetWorkerId !== null && $targetWorkerId !== $tables->currentWorkerId()) {
+                $tables->queueForWorker($sessionId, $targetWorkerId, $data);
+
                 return;
             }
         }
 
-        if ($tables->queuePending($sessionId, $data)) {
+        // A frame the full pending table refuses is dropped (said): buffered, it would replay before older pending ones.
+        if ($tables->queuePending($sessionId, $data) || $tables->pendingWasFull()) {
             return;
         }
-
         $this->sessionRegistry()->buffer($sessionId, $data);
     }
 

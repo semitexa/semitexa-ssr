@@ -397,8 +397,9 @@ final class SseWorkerTables
             'session_id' => $sessionId,
             'payload' => $payload,
         ])) {
-            $this->pendingWasFull = true;
             $this->saidFull('pending');
+            // After the log, which may yield: set last, nothing runs before deliver() reads it.
+            $this->pendingWasFull = true;
 
             return false;
         }

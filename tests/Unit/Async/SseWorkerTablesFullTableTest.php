@@ -7,7 +7,6 @@ namespace Semitexa\Ssr\Tests\Unit\Async;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
-use Semitexa\Ssr\Application\Service\Async\AsyncResourceSseServer;
 use Semitexa\Ssr\Application\Service\Async\SseServer;
 use Semitexa\Ssr\Application\Service\Async\SseSessionRegistry;
 use Semitexa\Ssr\Application\Service\Async\SseWorkerTables;
@@ -97,41 +96,55 @@ final class SseWorkerTablesFullTableTest extends TestCase
     /**
      * CodeRabbit, ssr#223: a frame the full pending table refused went to the
      * session's buffer, which a reconnect replays before the pending rows, so
-     * it arrived ahead of older frames. With a pending table, deliver() drops
-     * a refused frame instead.
+     * it arrived ahead of older frames. deliver() drops a frame refused for
+     * want of room instead.
      */
     #[Test]
     public function deliver_buffers_no_frame_the_full_pending_table_refused(): void
     {
-        $server = AsyncResourceSseServer::instance();
-        $slots = [];
-        foreach (['workerTables', 'redisSessionQueue', 'sessionRegistry'] as $name) {
-            $slots[$name] = new \ReflectionProperty(SseServer::class, $name);
-        }
-        $before = array_map(static fn (\ReflectionProperty $slot): mixed => $slot->getValue($server), $slots);
-        try {
-            $pending = self::table(['session_id' => 32, 'payload' => 64]);
-            $tables = new SseWorkerTables();
-            $tables->setTables(self::table(['worker_id' => 0, 'connection' => 16, 'opened_seq' => 0]), self::table(['session_id' => 32, 'worker_id' => 0, 'payload' => 64]), $pending);
-            $redis = self::createStub(SseSessionQueueInterface::class);
-            $redis->method('tryPush')->willReturn(false);
-            $registry = new SseSessionRegistry();
-            $slots['workerTables']->setValue($server, $tables);
-            $slots['redisSessionQueue']->setValue($server, $redis);
-            $slots['sessionRegistry']->setValue($server, $registry);
+        $pending = self::table(['session_id' => 32, 'payload' => 64]);
+        [$server, $registry] = $this->serverWithPending($pending);
 
-            for ($i = 0; $i < 200; $i++) {
-                $server->deliver('sse_gone', ['n' => $i]);
-            }
-
-            self::assertGreaterThan(0, $pending->count(), 'the pending table took frames');
-            self::assertLessThan(200, $pending->count(), 'and was full before the last');
-            self::assertSame([], $registry->buffered('sse_gone'), 'no newer frame waits in the buffer to overtake them');
-        } finally {
-            foreach ($slots as $name => $slot) {
-                $slot->setValue($server, $before[$name]);
-            }
+        for ($i = 0; $i < 200; $i++) {
+            $server->deliver('sse_gone', ['n' => $i]);
         }
+
+        self::assertGreaterThan(0, $pending->count(), 'the pending table took frames');
+        self::assertLessThan(200, $pending->count(), 'and was full before the last');
+        self::assertSame([], $registry->buffered('sse_gone'), 'no newer frame waits in the buffer to overtake them');
+    }
+
+    /**
+     * CodeRabbit, ssr#223: a frame JSON cannot write (a NAN) is no full
+     * table. It still goes to the buffer, whose replay drops the bad key and
+     * keeps the rest, as before.
+     */
+    #[Test]
+    public function deliver_still_buffers_a_frame_the_pending_table_cannot_encode(): void
+    {
+        $pending = self::table(['session_id' => 32, 'payload' => 64]);
+        [$server, $registry] = $this->serverWithPending($pending);
+
+        $server->deliver('sse_gone', ['_type' => NAN, 'n' => 1]);
+
+        self::assertSame(0, $pending->count());
+        self::assertCount(1, $registry->buffered('sse_gone'), 'buffered, not dropped');
+    }
+
+    /** @return array{SseServer, SseSessionRegistry} a server whose Redis refuses every frame, over this pending table */
+    private function serverWithPending(Table $pending): array
+    {
+        $tables = new SseWorkerTables();
+        $tables->setTables(self::table(['worker_id' => 0, 'connection' => 16, 'opened_seq' => 0]), self::table(['session_id' => 32, 'worker_id' => 0, 'payload' => 64]), $pending);
+        $redis = self::createStub(SseSessionQueueInterface::class);
+        $redis->method('tryPush')->willReturn(false);
+        $registry = new SseSessionRegistry();
+        $server = new SseServer();
+        (new \ReflectionProperty(SseServer::class, 'workerTables'))->setValue($server, $tables);
+        (new \ReflectionProperty(SseServer::class, 'redisSessionQueue'))->setValue($server, $redis);
+        (new \ReflectionProperty(SseServer::class, 'sessionRegistry'))->setValue($server, $registry);
+
+        return [$server, $registry];
     }
 
     /** @param array<string, int> $columns a size, or 0 for an int column */

@@ -387,6 +387,7 @@ final class SseWorkerTables
      */
     public function queuePending(string $sessionId, array $data): bool
     {
+        $this->pendingWasFull = false;
         $payload = self::encode($data);
         if ($this->pending === null || $payload === null) {
             return false;
@@ -396,6 +397,7 @@ final class SseWorkerTables
             'session_id' => $sessionId,
             'payload' => $payload,
         ])) {
+            $this->pendingWasFull = true;
             $this->saidFull('pending');
 
             return false;
@@ -403,6 +405,18 @@ final class SseWorkerTables
 
         return true;
     }
+
+    /**
+     * Whether the last {@see queuePending()} was refused for want of room,
+     * not for want of a table or a payload JSON can write: only that frame
+     * is dropped rather than buffered (the buffer replays before pending).
+     */
+    public function pendingWasFull(): bool
+    {
+        return $this->pendingWasFull;
+    }
+
+    private bool $pendingWasFull = false;
 
     /** @var array<string, array{refused: int, saidAt: float}> per table: frames refused since it was last said, and when */
     private array $saidFull = [];

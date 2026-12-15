@@ -1263,8 +1263,8 @@ final class SseServer implements FeedStreamSinkInterface
             }
         }
 
-        // With a pending table, a frame it refuses is dropped (said): buffered, it would replay before older pending ones.
-        if ($tables->queuePending($sessionId, $data) || $tables->hasPendingTable()) {
+        // A frame the full pending table refuses is dropped (said): buffered, it would replay before older pending ones.
+        if ($tables->queuePending($sessionId, $data) || $tables->pendingWasFull()) {
             return;
         }
         $this->sessionRegistry()->buffer($sessionId, $data);

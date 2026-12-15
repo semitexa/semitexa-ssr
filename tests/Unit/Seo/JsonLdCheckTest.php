@@ -66,6 +66,36 @@ final class JsonLdCheckTest extends TestCase
         self::assertNull(JsonLdCheck::prune([['name' => 'x']])['graph']);
     }
 
+    /** CodeRabbit, ssr#224: a graph that disappears says why. */
+    #[Test]
+    public function an_empty_graph_is_named_not_silently_dropped(): void
+    {
+        self::assertSame(['graph' => null, 'dropped' => ['$: empty']], JsonLdCheck::prune([]));
+        self::assertSame(['graph' => null, 'dropped' => ['$.@graph: empty']], JsonLdCheck::prune(['@context' => 'https://schema.org', '@graph' => []]));
+        self::assertSame(['graph' => null, 'dropped' => ['$.@graph: not a list of nodes']], JsonLdCheck::prune(['@graph' => 'x']));
+    }
+
+    #[Test]
+    public function a_graph_given_as_one_object_is_checked_as_a_node(): void
+    {
+        $kept = JsonLdCheck::prune(['@context' => 'https://schema.org', '@graph' => ['@type' => 'WebSite', 'url' => '']]);
+
+        self::assertSame(['$.@graph.url: empty string'], $kept['dropped']);
+        self::assertSame(['@context' => 'https://schema.org', '@graph' => ['@type' => 'WebSite']], $kept['graph']);
+        self::assertSame(['$.@graph: no @type'], JsonLdCheck::problems(['@graph' => ['name' => 'X']]));
+    }
+
+    /** CodeRabbit, ssr#224: @graph members need a @type even under a typed wrapper. */
+    #[Test]
+    public function graph_members_need_a_type_under_a_typed_wrapper_too(): void
+    {
+        $pruned = JsonLdCheck::prune(['@type' => 'WebPage', 'name' => 'P', '@graph' => [['name' => 'X'], ['@type' => 'Thing']]]);
+
+        self::assertSame(['$.@graph[0]: no @type'], $pruned['dropped']);
+        self::assertSame(['@type' => 'WebPage', 'name' => 'P', '@graph' => [['@type' => 'Thing']]], $pruned['graph']);
+        self::assertSame(['@type' => 'WebPage', 'name' => 'P'], JsonLdCheck::prune(['@type' => 'WebPage', 'name' => 'P', '@graph' => [['name' => 'X']]])['graph'], 'the typed wrapper stays when its graph empties');
+    }
+
     #[Test]
     public function zero_and_false_are_values_not_gaps(): void
     {

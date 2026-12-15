@@ -38,27 +38,44 @@ final class JsonLdCheck
     public static function prune(array $graph): array
     {
         $dropped = [];
+        if ($graph === []) {
+            return ['graph' => null, 'dropped' => ['$: empty']];
+        }
         if (array_is_list($graph)) {
             $kept = self::topNodes($graph, '$', $dropped);
 
             return ['graph' => $kept === [] ? null : $kept, 'dropped' => $dropped];
         }
-        if (array_key_exists('@graph', $graph) && !array_key_exists('@type', $graph)) {
-            $members = is_array($graph['@graph']) && array_is_list($graph['@graph']) ? $graph['@graph'] : [];
-            $rest = $graph;
-            unset($rest['@graph']);
-            $wrapper = self::members($rest, '$', $dropped);
-            $kept = self::topNodes($members, '$.@graph', $dropped);
-            if ($members === [] && !is_array($graph['@graph'])) {
-                $dropped[] = '$.@graph: not a list of nodes';
-            }
-
-            return ['graph' => $kept === [] ? null : $wrapper + ['@graph' => $kept], 'dropped' => $dropped];
+        if (!array_key_exists('@graph', $graph)) {
+            return ['graph' => self::topNode($graph, '$', $dropped), 'dropped' => $dropped];
         }
 
-        $node = self::topNode($graph, '$', $dropped);
+        // A graph wrapper: its @graph members are top nodes whatever the
+        // wrapper is, and a wrapper with a @type of its own is a node too.
+        $members = $graph['@graph'];
+        $rest = $graph;
+        unset($rest['@graph']);
+        $typed = array_key_exists('@type', $rest);
+        $wrapper = $typed ? self::node($rest, '$', $dropped) : self::members($rest, '$', $dropped);
+        if ($typed && $wrapper === null) {
+            return ['graph' => null, 'dropped' => $dropped];
+        }
 
-        return ['graph' => $node, 'dropped' => $dropped];
+        $kept = null;
+        if (!is_array($members) || $members === []) {
+            $dropped[] = '$.@graph: ' . ($members === [] ? 'empty' : 'not a list of nodes');
+        } elseif (array_is_list($members)) {
+            $kept = self::topNodes($members, '$.@graph', $dropped);
+            $kept = $kept === [] ? null : $kept;
+        } else {
+            $kept = self::topNode($members, '$.@graph', $dropped); // one node, not wrapped in a list
+        }
+
+        if ($kept === null) {
+            return ['graph' => $typed ? $wrapper : null, 'dropped' => $dropped];
+        }
+
+        return ['graph' => ($wrapper ?? []) + ['@graph' => $kept], 'dropped' => $dropped];
     }
 
     /**

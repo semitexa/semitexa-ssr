@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Semitexa\Ssr\Application\Service\Seo\Readiness;
 
+use Semitexa\Ssr\Application\Service\Seo\JsonLdCheck;
+
 /**
  * Reports a site's agent-readiness from what the site SERVES, never from its
  * database: an agent reads responses, so a value stored but not rendered does
@@ -21,6 +23,9 @@ namespace Semitexa\Ssr\Application\Service\Seo\Readiness;
  */
 final class SiteReadinessAudit
 {
+    /** A page with many bad members reports the first few and a count. */
+    private const JSON_LD_PROBLEMS_SHOWN = 3;
+
     /** @var \Closure(string): ProbeResponse */
     private readonly \Closure $fetch;
 
@@ -254,7 +259,8 @@ final class SiteReadinessAudit
 
         $types = [];
         $invalid = 0;
-        foreach ($m[1] as $block) {
+        $problems = [];
+        foreach ($m[1] as $i => $block) {
             $decoded = json_decode(trim($block), true);
             if (!is_array($decoded)) {
                 $invalid++;
@@ -262,6 +268,10 @@ final class SiteReadinessAudit
             }
             foreach (self::jsonLdTypes($decoded) as $type) {
                 $types[$type] = true;
+            }
+            // A null, '' or empty value, or a node without a @type, is an error to a validator.
+            foreach (JsonLdCheck::problems($decoded) as $problem) {
+                $problems[] = (count($m[1]) > 1 ? 'block ' . ($i + 1) . ' ' : '') . $problem;
             }
         }
 
@@ -271,6 +281,12 @@ final class SiteReadinessAudit
         }
         if ($invalid > 0) {
             return new ReadinessSignal($path, 'structured data', ReadinessSignal::STATE_INVALID, $detail . sprintf('; %d do not parse as JSON', $invalid), $by);
+        }
+        if ($problems !== []) {
+            $shown = array_slice($problems, 0, self::JSON_LD_PROBLEMS_SHOWN);
+            $more = count($problems) - count($shown);
+
+            return new ReadinessSignal($path, 'structured data', ReadinessSignal::STATE_INVALID, $detail . '; ' . implode('; ', $shown) . ($more > 0 ? sprintf('; and %d more', $more) : ''), $by);
         }
 
         return new ReadinessSignal($path, 'structured data', ReadinessSignal::STATE_PRESENT, $detail, $by);

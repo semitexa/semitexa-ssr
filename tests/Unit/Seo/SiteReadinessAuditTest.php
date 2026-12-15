@@ -47,6 +47,20 @@ final class SiteReadinessAuditTest extends TestCase
         $this->assertSame(['site', 'site', 'site', '/', '/', '/', '/', '/', '/docs', '/docs', '/docs', '/docs', '/docs'], array_map(static fn (ReadinessSignal $s): string => $s->subject, $signals));
     }
 
+    /** idea-jsonld-null-or-empty-value-refused: a parsing graph with gaps is not PRESENT. */
+    #[Test]
+    public function structured_data_with_a_null_or_an_empty_type_names_the_path(): void
+    {
+        $signals = $this->audit([
+            '/' => new ProbeResponse(200, 'text/html', self::HOME),
+            '/post' => new ProbeResponse(200, 'text/html', '<html><head><script type="application/ld+json">{"@type":"Article","author":null,"image":"","sameAs":[],"publisher":{"@type":""}}</script></head><body>Post</body></html>'),
+        ], ['/post']);
+
+        $signal = $this->find($signals, '/post', 'structured data');
+        self::assertSame(ReadinessSignal::STATE_INVALID, $signal->state);
+        self::assertSame('1 block(s): Article; $.author: null; $.image: empty string; $.sameAs: empty; and 1 more', $signal->detail);
+    }
+
     #[Test]
     public function a_page_that_inherits_the_home_title_and_description_is_defaulted(): void
     {

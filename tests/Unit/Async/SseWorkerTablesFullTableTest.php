@@ -42,6 +42,39 @@ final class SseWorkerTablesFullTableTest extends TestCase
         self::assertSame($queued, $frames);
     }
 
+    /**
+     * Fable's review: the signal row lives in the same table. A frame that
+     * took the last slot left no room for its worker's signal row, so the
+     * frame was parked, reported queued, and never read.
+     */
+    #[Test]
+    public function a_frame_reported_queued_always_moved_its_workers_signal(): void
+    {
+        $deliver = self::table(['session_id' => 32, 'worker_id' => 0, 'payload' => 64]);
+        $sender = $this->tables($deliver, null, 1);
+        $target = $this->tables($deliver, null, 5);
+        $filled = 0;
+        while ($sender->queueForWorker('sse_' . $filled, 0, ['n' => $filled]) && $filled < 10_000) {
+            $filled++;
+        }
+        self::assertLessThan(10_000, $filled, 'the table is full');
+
+        $accepted = 0;
+        for ($i = 0; $i < 20; $i++) {
+            // One slot freed: a frame for a worker that has no signal row yet.
+            foreach ($deliver as $key => $row) {
+                if (is_string($key) && str_starts_with($key, 'd_') && is_array($row) && ($row['worker_id'] ?? null) === 0) {
+                    $deliver->del($key);
+                    break;
+                }
+            }
+            $accepted += $sender->queueForWorker('sse_late_' . $i, 5, ['n' => $i]) ? 1 : 0;
+        }
+
+        self::assertGreaterThan(0, $accepted, 'freed slots took frames');
+        self::assertSame($accepted, $target->deliverySignal(), 'every accepted frame moved the signal its worker reads');
+    }
+
     #[Test]
     public function a_frame_the_full_pending_table_refuses_is_not_reported_queued(): void
     {
@@ -69,13 +102,13 @@ final class SseWorkerTablesFullTableTest extends TestCase
         return $table;
     }
 
-    private function tables(Table $deliver, ?Table $pending): SseWorkerTables
+    private function tables(Table $deliver, ?Table $pending, int $workerId = 1): SseWorkerTables
     {
         $sessions = self::table(['worker_id' => 0, 'connection' => 16, 'opened_seq' => 0]);
         $tables = new SseWorkerTables();
         $tables->setTables($sessions, $deliver, $pending);
         $server = $this->createStub(Server::class);
-        $server->method('getWorkerId')->willReturn(1);
+        $server->method('getWorkerId')->willReturn($workerId);
         $tables->setServer($server);
 
         return $tables;

@@ -309,19 +309,27 @@ final class SseWorkerTables
             return false;
         }
 
-        // A full table refuses the row: said so, and the caller's next place
-        // for the frame takes it. It was reported queued and lost.
-        if (!@$this->deliver->set(uniqid('d_', true), [
-            'session_id' => $sessionId,
-            'worker_id' => $targetWorkerId,
-            'payload' => $payload,
-        ])) {
+        // A full table refuses a row: the frame was reported queued and lost.
+        // The target's signal row is made first (an incr of 0), so the bump
+        // after the frame never needs a row the full table cannot give: a
+        // frame parked with no signal moved is one its worker never reads.
+        $signal = self::DELIVERY_SIGNAL_PREFIX . $targetWorkerId;
+        if (!$this->deliver->exists($signal)) {
+            @$this->deliver->incr($signal, 'worker_id', 0);
+        }
+        if (!$this->deliver->exists($signal)
+            || !@$this->deliver->set(uniqid('d_', true), [
+                'session_id' => $sessionId,
+                'worker_id' => $targetWorkerId,
+                'payload' => $payload,
+            ])
+        ) {
             $this->saidFull('deliver');
 
             return false;
         }
         // After the row, so a reader that sees the signal move finds the frame.
-        $this->deliver->incr(self::DELIVERY_SIGNAL_PREFIX . $targetWorkerId, 'worker_id', 1);
+        $this->deliver->incr($signal, 'worker_id', 1);
 
         return true;
     }
@@ -396,20 +404,29 @@ final class SseWorkerTables
         return true;
     }
 
-    /** @var array<string, true> the tables this worker has said were full */
+    /** @var array<string, array{refused: int, saidAt: float}> per table: frames refused since it was last said, and when */
     private array $saidFull = [];
 
-    /** Once per table per worker: a full table under load refuses thousands of frames. */
+    private const SAY_FULL_EVERY = 60.0;
+
+    /**
+     * Said at the first refusal, then at most once a minute with the count:
+     * a full table under load refuses thousands of frames, and a second
+     * incident days later is said too.
+     */
     private function saidFull(string $table): void
     {
-        if (isset($this->saidFull[$table])) {
-            return;
+        $state = $this->saidFull[$table] ?? ['refused' => 0, 'saidAt' => -INF];
+        $state['refused']++;
+        if (microtime(true) - $state['saidAt'] >= self::SAY_FULL_EVERY) {
+            StaticLoggerBridge::warning('ssr', "SSE {$table} table is full: {$state['refused']} frame(s) refused since last said", [
+                'table' => $table,
+                'refused' => $state['refused'],
+                'worker_id' => $this->currentWorkerId(),
+            ]);
+            $state = ['refused' => 0, 'saidAt' => microtime(true)];
         }
-        $this->saidFull[$table] = true;
-        StaticLoggerBridge::warning('ssr', "SSE {$table} table is full: frames go to the next place they can wait", [
-            'table' => $table,
-            'worker_id' => $this->currentWorkerId(),
-        ]);
+        $this->saidFull[$table] = $state;
     }
 
     /**

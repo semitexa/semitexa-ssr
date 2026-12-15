@@ -309,11 +309,17 @@ final class SseWorkerTables
             return false;
         }
 
-        $this->deliver->set(uniqid('d_', true), [
+        // A full table refuses the row: said so, and the caller's next place
+        // for the frame takes it. It was reported queued and lost.
+        if (!@$this->deliver->set(uniqid('d_', true), [
             'session_id' => $sessionId,
             'worker_id' => $targetWorkerId,
             'payload' => $payload,
-        ]);
+        ])) {
+            $this->saidFull('deliver');
+
+            return false;
+        }
         // After the row, so a reader that sees the signal move finds the frame.
         $this->deliver->incr(self::DELIVERY_SIGNAL_PREFIX . $targetWorkerId, 'worker_id', 1);
 
@@ -378,12 +384,32 @@ final class SseWorkerTables
             return false;
         }
 
-        $this->pending->set(uniqid('p_', true), [
+        if (!@$this->pending->set(uniqid('p_', true), [
             'session_id' => $sessionId,
             'payload' => $payload,
-        ]);
+        ])) {
+            $this->saidFull('pending');
+
+            return false;
+        }
 
         return true;
+    }
+
+    /** @var array<string, true> the tables this worker has said were full */
+    private array $saidFull = [];
+
+    /** Once per table per worker: a full table under load refuses thousands of frames. */
+    private function saidFull(string $table): void
+    {
+        if (isset($this->saidFull[$table])) {
+            return;
+        }
+        $this->saidFull[$table] = true;
+        StaticLoggerBridge::warning('ssr', "SSE {$table} table is full: frames go to the next place they can wait", [
+            'table' => $table,
+            'worker_id' => $this->currentWorkerId(),
+        ]);
     }
 
     /**

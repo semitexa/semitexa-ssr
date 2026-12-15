@@ -1,0 +1,83 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Ssr\Tests\Unit\Async;
+
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\TestCase;
+use Semitexa\Ssr\Application\Service\Async\SseWorkerTables;
+use Swoole\Http\Server;
+use Swoole\Table;
+
+/**
+ * A full Swoole table refuses set(); queueForWorker() and queuePending()
+ * ignored that and said the frame was queued, so deliver() stopped there and
+ * the frame was gone, with nothing logged (idea-sse-deliver-table-full-drops-a-frame).
+ * A refused row now answers false, and deliver() falls through to the next
+ * place a frame can wait.
+ */
+#[RequiresPhpExtension('swoole')]
+final class SseWorkerTablesFullTableTest extends TestCase
+{
+    #[Test]
+    public function a_frame_the_full_deliver_table_refuses_is_not_reported_queued(): void
+    {
+        $deliver = self::table(['session_id' => 32, 'worker_id' => 0, 'payload' => 64]);
+        $tables = $this->tables($deliver, null);
+
+        $queued = 0;
+        while ($tables->queueForWorker('sse_' . $queued, 0, ['n' => $queued]) && $queued < 10_000) {
+            $queued++;
+        }
+        self::assertGreaterThan(0, $queued, 'the table took frames until it was full');
+        self::assertLessThan(10_000, $queued, 'a full table refused one');
+
+        // Every frame reported queued is in the table: none was dropped while saying yes.
+        $frames = 0;
+        foreach ($deliver as $key => $row) {
+            $frames += is_string($key) && str_starts_with($key, 'd_') ? 1 : 0;
+        }
+        self::assertSame($queued, $frames);
+    }
+
+    #[Test]
+    public function a_frame_the_full_pending_table_refuses_is_not_reported_queued(): void
+    {
+        $pending = self::table(['session_id' => 32, 'payload' => 64]);
+        $tables = $this->tables(self::table(['session_id' => 32, 'worker_id' => 0, 'payload' => 64]), $pending);
+
+        $queued = 0;
+        while ($tables->queuePending('sse_' . $queued, ['n' => $queued]) && $queued < 10_000) {
+            $queued++;
+        }
+        self::assertGreaterThan(0, $queued);
+        self::assertLessThan(10_000, $queued, 'a full table refused one');
+        self::assertSame($queued, $pending->count());
+    }
+
+    /** @param array<string, int> $columns a size, or 0 for an int column */
+    private static function table(array $columns): Table
+    {
+        $table = new Table(8);
+        foreach ($columns as $name => $size) {
+            $size === 0 ? $table->column($name, Table::TYPE_INT, 8) : $table->column($name, Table::TYPE_STRING, $size);
+        }
+        $table->create();
+
+        return $table;
+    }
+
+    private function tables(Table $deliver, ?Table $pending): SseWorkerTables
+    {
+        $sessions = self::table(['worker_id' => 0, 'connection' => 16, 'opened_seq' => 0]);
+        $tables = new SseWorkerTables();
+        $tables->setTables($sessions, $deliver, $pending);
+        $server = $this->createStub(Server::class);
+        $server->method('getWorkerId')->willReturn(1);
+        $tables->setServer($server);
+
+        return $tables;
+    }
+}

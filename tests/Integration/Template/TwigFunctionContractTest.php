@@ -159,6 +159,11 @@ final class TwigFunctionContractTest extends TestCase
             'Semitexa\\Crud\\Application\\Service\\Twig\\CrudTwigExtension' => [
                 'crud_nav',
             ],
+            // semitexa/os: the site's product name in the shell's title and on the
+            // sign-in pages (tk-osbase-product-branding, os#64).
+            'Semitexa\\Os\\Application\\Service\\OsProductNameTwigExtension' => [
+                'os_product_name',
+            ],
             'Semitexa\\Demo\\Application\\Service\\Twig\\CodeHighlightTwigExtension' => [
                 'highlight_php',
                 'highlight_php_lines',

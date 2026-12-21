@@ -14,6 +14,12 @@ use Semitexa\Ssr\Application\Service\Http\Response\HtmlResponse;
 /**
  * Default SSR error page (404 + 500).
  *
+ * Two pages in one template. With APP_DEBUG on, the developer's: a badge, what
+ * the framework did, the request and, for a 500, the exception. Otherwise the
+ * visitor's, chosen by {@see self::withHomeLink()}: what happened in plain
+ * words and a link home, with no word about the framework. A theme whose
+ * template predates `homeHref` renders its old layout around the plain words.
+ *
  * Template path `@project-layouts-theme-base/pages/error-page.html.twig` is a
  * stable framework contract — `theme-base` is the canonical module name
  * published by `semitexa/theme`. Project-local overrides via
@@ -57,6 +63,16 @@ final class DefaultErrorPageResource extends HtmlResponse implements ResourceInt
         $this->seoTagDefault('description', $summary);
 
         return $this->with('summary', $summary);
+    }
+
+    /**
+     * Makes this the visitor's page: the template then shows the headline, the
+     * summary and this link, and leaves out the badge, the status panel and the
+     * request table. The handlers call it outside APP_DEBUG.
+     */
+    public function withHomeLink(string $href, string $label): self
+    {
+        return $this->with('homeHref', $href)->with('homeLabel', $label);
     }
 
     /**

@@ -26,12 +26,24 @@ final class DefaultInternalErrorPageHandler implements TypedHandlerInterface
     ): DefaultErrorPageResource {
         $context = $this->resolveContext();
 
+        $resource
+            ->withStatusCode(HttpStatus::InternalServerError->value)
+            ->withReasonPhrase(HttpStatus::InternalServerError->reason());
+
+        // The same split as the 404: a visitor gets plain words and a way out,
+        // not what the framework did or how to register an error route.
+        if ($context?->debugEnabled !== true) {
+            return $resource
+                ->pageTitle('Something went wrong')
+                ->withHeadline('Something went wrong')
+                ->withSummary('We could not show this page. Please try again in a moment.')
+                ->withHomeLink('/', 'Go to the home page');
+        }
+
         return $resource
             ->pageTitle('500 Internal Server Error')
             ->seoTagDefault('description', 'The request reached Semitexa, but rendering failed before a page could complete.')
             ->seoKeywords(['500 Internal Server Error', 'Semitexa', 'server error', 'rendering failed'])
-            ->withStatusCode(HttpStatus::InternalServerError->value)
-            ->withReasonPhrase(HttpStatus::InternalServerError->reason())
             ->withEyebrow('Default SSR Error Page')
             ->withHeadline('The request reached Semitexa, but rendering failed before a page could complete.')
             ->withSummary('This is the framework fallback SSR page. Register your own `error.500` route to replace it project-wide.')
@@ -40,12 +52,12 @@ final class DefaultInternalErrorPageHandler implements TypedHandlerInterface
                 'Path' => $this->request->getPath(),
                 'Request ID' => $this->request->getHeader('X-Request-ID') ?: 'n/a',
             ])
-            ->withDebugDetails($context?->debugEnabled === true ? [
+            ->withDebugDetails([
                 'Exception' => $context->exceptionClass ?? 'n/a',
                 'Message' => $context->debugMessage ?? 'n/a',
                 'Origin route' => $context->originalRouteName ?? 'n/a',
                 'Trace' => $context->trace ?? 'n/a',
-            ] : null);
+            ]);
     }
 
     private function resolveContext(): ?ErrorPageContext

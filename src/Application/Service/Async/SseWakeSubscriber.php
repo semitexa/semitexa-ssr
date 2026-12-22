@@ -154,6 +154,7 @@ final class SseWakeSubscriber
         while (!$this->stopping) {
             $connection = $this->connectionFactory->create(); // DEDICATED — never the pool.
             $this->activeConnection = $connection;
+            $pubsub = null;
             $subscribedAt = hrtime(true);
 
             StandingCoroutines::declare('sse wake receiver', 'subscribed to ' . SseRedisSessionQueue::WAKE_CHANNEL . ' — waiting for a frame queued by another worker');
@@ -181,11 +182,7 @@ final class SseWakeSubscriber
                 $this->markUnhealthy();
                 $this->activeConnection = null;
                 $this->activePubSub = null;
-                try {
-                    $connection->disconnect();
-                } catch (\Throwable) {
-                    // Best-effort: the connection is being discarded either way.
-                }
+                $this->connectionFactory->release($connection, $pubsub);
             }
 
             if ($this->stopping) {

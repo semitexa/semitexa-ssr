@@ -11,6 +11,9 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 - The default 404 and 500 pages speak to a visitor unless `APP_DEBUG` is on: "Page not found" or "Something went wrong", one plain sentence and a link to the home page. The "Default SSR Error Page" badge, the sentences about the framework, the HTTP status panel and the Request table now show only with `APP_DEBUG` on, where the page is as it was.
   - Needs the `semitexa/theme` of the same release. With an older one, or a project's own copy of `pages/error-page.html.twig`, the plain words render inside the old layout (a "Semitexa SSR" badge, an empty Request panel): add the `homeHref` branch to the copy, or serve your own `error.404` / `error.500` route.
 
+### Fixed
+- A worker that stops no longer logs `SSE wake subscribe loop crashed`: closing its Redis subscription after the connection is already closed is no longer an error.
+
 ## 2026.12.13.1727 — 2026-12-13
 
 ### Security

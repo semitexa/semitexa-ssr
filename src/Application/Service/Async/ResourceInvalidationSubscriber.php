@@ -180,6 +180,7 @@ final class ResourceInvalidationSubscriber
             $this->activeConnection = $connection;
             $this->interrupted = false;
 
+            $pubsub = null;
             $subscribedAt = hrtime(true);
 
             // Say what this coroutine is waiting for. It parks in read() for the
@@ -230,11 +231,7 @@ final class ResourceInvalidationSubscriber
                 $this->disarmRecoveryNotice();
                 $this->activeConnection = null;
                 $this->activeChannels = [];
-                try {
-                    $connection->disconnect();
-                } catch (\Throwable) {
-                    // Best-effort close of the dedicated connection.
-                }
+                $this->connectionFactory->release($connection, $pubsub);
             }
 
             // TEARDOWN ends the loop immediately: no log line, no backoff, and —

@@ -114,4 +114,21 @@ final class RedisSubscribeConnectionFactory
 
         return $pubsub;
     }
+
+    /**
+     * Let go of a subscription, whoever closed its connection first. stop() of a subscriber
+     * disconnects under the loop's parked read, and the loop then closes the same socket: Predis
+     * throws a TypeError on the second fclose(). Left to the consumer's destructor, that ended
+     * every worker's subscriber with "loop crashed" in the log.
+     */
+    public function release(Client $connection, ?Consumer $pubsub): void
+    {
+        foreach ([static fn (): ?bool => $pubsub?->stop(true), $connection->disconnect(...)] as $close) {
+            try {
+                $close();
+            } catch (\Throwable) {
+                // Best effort: the connection is being discarded either way.
+            }
+        }
+    }
 }

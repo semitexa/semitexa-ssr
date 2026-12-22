@@ -10,6 +10,8 @@ use PHPUnit\Framework\TestCase;
 use Predis\Client;
 use Predis\Connection\Resource\Stream;
 use Predis\Connection\StreamConnection;
+use Semitexa\Core\Log\LoggerInterface;
+use Semitexa\Core\Log\StaticLoggerBridge;
 use Semitexa\Core\Redis\RedisConnectionFactory;
 use Semitexa\Ssr\Application\Service\Async\RedisSubscribeConnectionFactory;
 use Semitexa\Ssr\Application\Service\Async\SseRedisSessionQueue;
@@ -93,7 +95,8 @@ final class RedisSubscribeOnPredis3Test extends TestCase
     /**
      * The real loop, in a coroutine as a worker runs it: it confirms its
      * subscription, hears a wake another connection published, and ends when
-     * stop() closes the connection under its parked read.
+     * stop() closes the connection under its parked read, with nothing to report:
+     * the socket closed twice used to end it as "loop crashed".
      */
     #[Test]
     #[RunInSeparateProcess]
@@ -103,6 +106,17 @@ final class RedisSubscribeOnPredis3Test extends TestCase
         $woken = false;
         $stopped = false;
         $sessionId = 'sse-wake-' . bin2hex(random_bytes(4));
+        $log = new class implements LoggerInterface {
+            /** @var list<string> */
+            public array $lines = [];
+            public function error(string $message, array $context = []): void { $this->lines[] = 'error: ' . $message; }
+            public function critical(string $message, array $context = []): void { $this->lines[] = 'critical: ' . $message; }
+            public function warning(string $message, array $context = []): void { $this->lines[] = 'warning: ' . $message; }
+            public function info(string $message, array $context = []): void {}
+            public function notice(string $message, array $context = []): void {}
+            public function debug(string $message, array $context = []): void {}
+        };
+        StaticLoggerBridge::set($log); // this process is the test's own
 
         \Swoole\Runtime::enableCoroutine(SWOOLE_HOOK_ALL);
         \Swoole\Coroutine\run(function () use (&$healthy, &$woken, &$stopped, $sessionId): void {
@@ -126,6 +140,7 @@ final class RedisSubscribeOnPredis3Test extends TestCase
         self::assertTrue($healthy, 'the subscription was confirmed');
         self::assertTrue($woken, 'a wake published by another connection reached the session');
         self::assertTrue($stopped, 'stop() ended the loop');
+        self::assertSame([], $log->lines);
     }
 
     /**

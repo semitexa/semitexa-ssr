@@ -5,7 +5,7 @@ Changes to `semitexa/ssr` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
-## Unreleased
+## 2026.12.22.1750 — 2026-12-22
 
 ### Changed
 - The default 404 and 500 pages speak to a visitor unless `APP_DEBUG` is on: "Page not found" or "Something went wrong", one plain sentence and a link to the home page. The "Default SSR Error Page" badge, the sentences about the framework, the HTTP status panel and the Request table now show only with `APP_DEBUG` on, where the page is as it was.

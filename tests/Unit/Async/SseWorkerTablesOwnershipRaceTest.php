@@ -95,6 +95,34 @@ final class SseWorkerTablesOwnershipRaceTest extends TestCase
         self::assertFalse($sessions->get('tab'), 'the deferred release is done under the lock');
     }
 
+    /** The session id is the client's: all digits, PHP keeps it as an int key, which the table refuses with a TypeError. */
+    #[Test]
+    public function a_deferred_release_of_a_session_named_by_digits_is_finished_too(): void
+    {
+        [$sessions, $deliver] = $this->tables();
+        $lock = new Lock(\defined('SWOOLE_MUTEX') ? SWOOLE_MUTEX : 2);
+        $tables = new SseWorkerTables();
+        $tables->setTables($sessions, $deliver, null, $lock);
+        $connection = new \stdClass();
+        $tables->recordOwnership('123', $connection);
+        $warned = new \ReflectionProperty(SseWorkerTables::class, 'warnedUnlocked');
+        $before = $warned->getValue();
+        $warned->setValue(null, true);
+        $lock->lock();
+        try {
+            $tables->releaseOwnership('123', $connection);
+        } finally {
+            $lock->unlock();
+            $warned->setValue(null, $before);
+        }
+        self::assertIsArray($sessions->get('123'), 'held back while the lock is taken');
+
+        $tables->recordOwnership('other', new \stdClass());
+
+        self::assertFalse($sessions->get('123'));
+        self::assertIsArray($sessions->get('other'));
+    }
+
     #[Test]
     public function a_deferred_release_spares_a_claim_made_since(): void
     {

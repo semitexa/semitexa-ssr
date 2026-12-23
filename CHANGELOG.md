@@ -5,6 +5,11 @@ Changes to `semitexa/ssr` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
+## Unreleased
+
+### Fixed
+- A live stream whose session id is all digits could end the worker process when its lock was held up as it closed, or fail the sweep of abandoned subscriptions.
+
 ## 2026.12.22.1750 — 2026-12-22
 
 ### Changed

@@ -46,6 +46,17 @@ final class StaleSubscriptionReaperTest extends TestCase
         self::assertFalse($table->has('sse_orphan'), 'the crash orphan is evicted');
     }
 
+    /** Such a name becomes an int array key, which Table::del() refuses with a TypeError. */
+    #[Test]
+    public function aStreamNamedByDigitsIsReapedToo(): void
+    {
+        $table = SubscriptionTable::create(64);
+        $table->insert($this->record('123', 'sess_orphan', 'default', ['leads']));
+
+        self::assertSame(['123'], $table->reapStaleConnections(660, time() + 100000));
+        self::assertFalse($table->has('123'));
+    }
+
     #[Test]
     public function sweeperEvictsTheOrphanRowAndClearsItsCoalescerPendingMark(): void
     {

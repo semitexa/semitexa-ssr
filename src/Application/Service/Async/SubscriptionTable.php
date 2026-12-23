@@ -209,7 +209,7 @@ final class SubscriptionTable
 
         $evicted = [];
         foreach ($stale as $key => $streamingId) {
-            $this->table->del($key);
+            $this->table->del((string) $key); // all digits, it is an int by now
             if ($streamingId !== '') {
                 $evicted[] = $streamingId;
             }

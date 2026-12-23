@@ -7,6 +7,9 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 
 ## Unreleased
 
+### Added
+- `bin/semitexa lint:components` also compiles every template of every module, without rendering a page: syntax, filters, functions, and the templates it extends or includes. Each problem in `--json` has a `message`.
+
 ### Fixed
 - A live stream whose session id is all digits could end the worker process when its lock was held up as it closed, or fail the sweep of abandoned subscriptions.
 

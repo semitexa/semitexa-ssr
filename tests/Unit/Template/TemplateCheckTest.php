@@ -1,0 +1,97 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Ssr\Tests\Unit\Template;
+
+use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\TestCase;
+use Semitexa\Ssr\Application\Service\Template\TemplateCheck;
+use Twig\Environment;
+use Twig\Loader\FilesystemLoader;
+
+/** lint:components: a template nobody opened yet is compiled here, and what is wrong with it is named by file and line. */
+final class TemplateCheckTest extends TestCase
+{
+    private string $dir;
+
+    protected function setUp(): void
+    {
+        $this->dir = sys_get_temp_dir() . '/template-check-' . bin2hex(random_bytes(6));
+        mkdir($this->dir . '/partials', 0o777, true);
+    }
+
+    protected function tearDown(): void
+    {
+        foreach ([...(glob($this->dir . '/partials/*') ?: []), ...(glob($this->dir . '/*.twig') ?: [])] as $file) {
+            unlink($file);
+        }
+        rmdir($this->dir . '/partials');
+        rmdir($this->dir);
+    }
+
+    #[Test]
+    public function each_broken_template_is_named_with_its_line_and_the_good_ones_are_only_counted(): void
+    {
+        $this->write('a-syntax.html.twig', "<p>\n{% if x %}\n</p>");
+        $this->write('b-filter.html.twig', "<p>\n\n{{ x|no_such_filter }}</p>");
+        $this->write('c-function.html.twig', "{{ no_such_function() }}");
+        $this->write('partials/good.html.twig', '{{ x|upper }}');
+
+        self::assertSame([
+            ['a-syntax.html.twig', 3, 'Unexpected end of template'],
+            ['b-filter.html.twig', 3, 'Unknown "no_such_filter" filter'],
+            ['c-function.html.twig', 1, 'Unknown "no_such_function" function'],
+        ], $this->problems(4));
+    }
+
+    #[Test]
+    public function a_template_it_extends_includes_embeds_or_imports_must_exist(): void
+    {
+        $this->write('a.html.twig', "{% extends '@shop/none-a.twig' %}");
+        $this->write('b.html.twig', "\n{% include '@shop/none-b.twig' %}\n{{ include('@shop/none-c.twig') }}");
+        $this->write('c.html.twig', "{% embed '@shop/none-d.twig' %}{% block x %}{% include '@shop/none-e.twig' %}{% endblock %}{% endembed %}");
+        $this->write('d.html.twig', "{% import '@shop/none-f.twig' as f %}");
+
+        self::assertSame([
+            ['a.html.twig', 1, 'Template "@shop/none-a.twig" does not exist.'],
+            ['b.html.twig', 2, 'Template "@shop/none-b.twig" does not exist.'],
+            ['b.html.twig', 3, 'Template "@shop/none-c.twig" does not exist.'],
+            ['c.html.twig', 1, 'Template "@shop/none-d.twig" does not exist.'],
+            ['c.html.twig', 1, 'Template "@shop/none-e.twig" does not exist.'],
+            ['d.html.twig', 1, 'Template "@shop/none-f.twig" does not exist.'],
+        ], $this->problems(4));
+    }
+
+    /** What exists, what may be missing by its own word, and what is only known when the page is drawn. */
+    #[Test]
+    public function nothing_is_said_about_a_reference_that_is_fine(): void
+    {
+        $this->write('partials/base.html.twig', '{% block x %}{% endblock %}');
+        $this->write('page.html.twig', "{% extends '@shop/partials/base.html.twig' %}{% block x %}"
+            . "{% include '@shop/none.twig' ignore missing %}{{ include('@shop/none.twig', ignore_missing: true) }}"
+            . "{% include name %}{% include ['@shop/none.twig', '@shop/partials/base.html.twig'] %}{% endblock %}");
+
+        self::assertSame([], $this->problems(2));
+    }
+
+    private function write(string $name, string $code): void
+    {
+        file_put_contents($this->dir . '/' . $name, $code);
+    }
+
+    /** @return list<array{string, int|null, string}> */
+    private function problems(int $checked): array
+    {
+        $loader = new FilesystemLoader();
+        $loader->addPath($this->dir, 'shop');
+        $check = new TemplateCheck(new Environment($loader));
+        $problems = $check->problems(['shop' => $this->dir]);
+        self::assertSame($checked, $check->checked());
+
+        return array_map(
+            fn (array $problem): array => [substr($problem['file'], strlen($this->dir) + 1), $problem['line'], (string) preg_replace('~( \(expecting.*|\.)$~', '', $problem['message']) . (str_starts_with($problem['message'], 'Template "') ? '.' : '')],
+            $problems,
+        );
+    }
+}

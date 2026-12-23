@@ -218,6 +218,7 @@ final class SseWorkerTables
     private function finishDeferredReleases(): void
     {
         foreach ($this->deferredReleases as $key => $token) {
+            $key = (string) $key; // a session id of digits only is an int by now
             $row = $this->sessionWorker?->get($key);
             if (is_array($row) && Row::of($row)->string('connection') === $token) {
                 $this->sessionWorker?->del($key);

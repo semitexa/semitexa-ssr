@@ -164,6 +164,11 @@ final class TwigFunctionContractTest extends TestCase
             'Semitexa\\Os\\Application\\Service\\OsProductNameTwigExtension' => [
                 'os_product_name',
             ],
+            // semitexa/os: the typefaces and the app's theme in the head of the shell and of
+            // the sign-in pages (tk-os-app-theme).
+            'Semitexa\\Os\\Application\\Service\\OsThemeTwigExtension' => [
+                'os_theme_head',
+            ],
             'Semitexa\\Demo\\Application\\Service\\Twig\\CodeHighlightTwigExtension' => [
                 'highlight_php',
                 'highlight_php_lines',

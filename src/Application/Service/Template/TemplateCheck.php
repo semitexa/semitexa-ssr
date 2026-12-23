@@ -63,11 +63,11 @@ final class TemplateCheck
     }
 
     /** @return list<array{string, int}> */
-    private function missing(Node $node): array
+    private function missing(Node $node, bool $parentMayBeMissing = false): array
     {
         $missing = [];
         $named = match (true) {
-            $node instanceof ModuleNode => $node->hasNode('parent') ? $node->getNode('parent') : null,
+            $node instanceof ModuleNode => $node->hasNode('parent') && !$parentMayBeMissing ? $node->getNode('parent') : null,
             // An embed's own body is a template of its own, whose parent is the one named.
             $node instanceof EmbedNode => null,
             $node instanceof IncludeNode => $node->getAttribute('ignore_missing') === true ? null : $node->getNode('expr'),
@@ -86,9 +86,10 @@ final class TemplateCheck
         }
         if ($node instanceof ModuleNode) {
             $bodies = $node->getAttribute('embedded_templates');
+            $waived = self::embedsThatMayMiss($node);
             foreach (is_iterable($bodies) ? $bodies : [] as $embedded) {
                 if ($embedded instanceof Node) {
-                    array_push($missing, ...$this->missing($embedded));
+                    array_push($missing, ...$this->missing($embedded, in_array($embedded->getAttribute('index'), $waived, true)));
                 }
             }
         }
@@ -96,17 +97,32 @@ final class TemplateCheck
         return $missing;
     }
 
-    /** What `include('x')` names, unless it says a missing one is fine. */
-    private static function included(FunctionExpression $call): ?Node
+    /** @return list<mixed> the bodies of `embed … ignore missing`, by the index Twig gives each */
+    private static function embedsThatMayMiss(Node $node): array
     {
-        $arguments = $call->getNode('arguments');
-        foreach (['ignore_missing', '3', 3] as $key) {
-            if ($arguments->hasNode((string) $key)) {
-                return null;
-            }
+        $found = $node instanceof EmbedNode && $node->getAttribute('ignore_missing') === true ? [$node->getAttribute('index')] : [];
+        foreach ($node as $child) {
+            array_push($found, ...self::embedsThatMayMiss($child));
         }
 
-        return $arguments->hasNode('0') ? $arguments->getNode('0') : ($arguments->hasNode('template') ? $arguments->getNode('template') : null);
+        return $found;
+    }
+
+    /** What `include('x')` names, unless it says a missing one is fine, or may say so when drawn. */
+    private static function included(FunctionExpression $call): ?Node
+    {
+        /** @var array<int|string, Node> $given */
+        $given = [];
+        foreach ($call->getNode('arguments') as $name => $argument) {
+            // Twig takes ignoreMissing and ignore_missing for one name.
+            $given[strtolower(str_replace('_', '', (string) $name))] = $argument;
+        }
+        $waiver = $given['ignoremissing'] ?? $given[3] ?? null;
+        if ($waiver !== null && !($waiver instanceof ConstantExpression && !$waiver->getAttribute('value'))) {
+            return null;
+        }
+
+        return $given[0] ?? $given['template'] ?? null;
     }
 
     /**

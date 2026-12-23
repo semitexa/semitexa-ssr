@@ -63,13 +63,31 @@ final class TemplateCheckTest extends TestCase
         ], $this->problems(4));
     }
 
+    /** Saying that a missing one is not fine, and what stands inside an embed that may be missing. */
+    #[Test]
+    public function a_refused_waiver_waives_nothing(): void
+    {
+        $this->write('a.html.twig', "{{ include('@shop/none-a.twig', ignore_missing: false) }}\n{{ include('@shop/none-b.twig', ignoreMissing: false) }}\n{{ include('@shop/none-c.twig', {}, true, false) }}");
+        $this->write('b.html.twig', "{% embed '@shop/none-d.twig' ignore missing %}{% block x %}\n{% include '@shop/none-e.twig' %}{% endblock %}{% endembed %}\n{% embed '@shop/none-f.twig' %}{% endembed %}");
+
+        self::assertSame([
+            ['a.html.twig', 1, 'Template "@shop/none-a.twig" does not exist.'],
+            ['a.html.twig', 2, 'Template "@shop/none-b.twig" does not exist.'],
+            ['a.html.twig', 3, 'Template "@shop/none-c.twig" does not exist.'],
+            ['b.html.twig', 2, 'Template "@shop/none-e.twig" does not exist.'],
+            ['b.html.twig', 3, 'Template "@shop/none-f.twig" does not exist.'],
+        ], $this->problems(2));
+    }
+
     /** What exists, what may be missing by its own word, and what is only known when the page is drawn. */
     #[Test]
     public function nothing_is_said_about_a_reference_that_is_fine(): void
     {
         $this->write('partials/base.html.twig', '{% block x %}{% endblock %}');
         $this->write('page.html.twig', "{% extends '@shop/partials/base.html.twig' %}{% block x %}"
-            . "{% include '@shop/none.twig' ignore missing %}{{ include('@shop/none.twig', ignore_missing: true) }}"
+            . "{% include '@shop/none.twig' ignore missing %}{{ include('@shop/none.twig', ignore_missing: true) }}{{ include('@shop/none.twig', ignoreMissing: true) }}"
+            . "{{ include('@shop/none.twig', {}, true, true) }}{{ include('@shop/none.twig', ignore_missing: maybe) }}"
+            . "{% embed '@shop/none.twig' ignore missing %}{% block x %}{% include '@shop/partials/base.html.twig' %}{% endblock %}{% endembed %}"
             . "{% include name %}{% include ['@shop/none.twig', '@shop/partials/base.html.twig'] %}{% endblock %}");
 
         self::assertSame([], $this->problems(2));

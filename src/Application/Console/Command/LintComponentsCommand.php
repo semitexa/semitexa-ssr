@@ -8,6 +8,7 @@ use Semitexa\Core\Attribute\AsCommand;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Discovery\ClassDiscovery;
 use Semitexa\Core\ModuleRegistry;
+use Semitexa\Core\Support\ProjectRoot;
 use Semitexa\Ssr\Application\Service\Component\ComponentCatalog;
 use Semitexa\Ssr\Application\Service\Component\ComponentReferenceScanner;
 use Semitexa\Ssr\Application\Service\Extension\TwigExtensionRegistry;
@@ -52,7 +53,12 @@ final class LintComponentsCommand extends Command
         TwigExtensionRegistry::setClassDiscovery(isset($this->classDiscovery) ? $this->classDiscovery : new ClassDiscovery());
 
         $named = array_map(static fn (array $module): string => $module['path'], ModuleTemplateRegistry::getModulePaths());
-        $roots = array_values($named);
+        // A theme's own version of a module's template: src/theme/<theme>/<module>/templates, as ThemeAwareTwigLoader reads it.
+        $overrides = [];
+        foreach (glob(ProjectRoot::get() . '/src/theme/*/*/templates', GLOB_ONLYDIR) ?: [] as $directory) {
+            $overrides[$directory] = basename(dirname($directory));
+        }
+        $roots = [...array_values($named), ...array_keys($overrides)];
         $known = array_keys($this->catalog->all());
         $issues = [];
         foreach ((new ComponentReferenceScanner())->unknownReferences($roots, $known) as $issue) {
@@ -61,7 +67,7 @@ final class LintComponentsCommand extends Command
                 : sprintf('component(\'%s\') — no #[AsComponent] has this name%s', $issue['name'], $issue['suggestion'] === null ? '' : sprintf("; did you mean '%s'?", $issue['suggestion']))];
         }
         $templates = new TemplateCheck(ModuleTemplateRegistry::getTwig());
-        $broken = $templates->problems($named);
+        $broken = $templates->problems($named, $overrides);
         $errors = [...$issues, ...array_map(static fn (array $problem): array => ['path' => $problem['file'], 'line' => $problem['line'] ?? 0, 'message' => $problem['message']], $broken)];
 
         if ($json) {

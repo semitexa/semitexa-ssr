@@ -36,13 +36,17 @@ use Swoole\Table;
  * {@see self::clearPending()} is that R4 seam; R3 never calls it (R3 only sets the
  * mark). Until R4 lands, a test simulates the drain by calling it directly.
  *
+ * A mark is believed for {@see self::PENDING_SECONDS}. The control it stands for can be lost on its way
+ * (the table of frames is full, its worker died), and a stream marked for good would get no update
+ * again. A control that is late, not lost, costs one more re-run.
+ *
  * R3 is the subscriber + routing ONLY: this coalescer decides whether to enqueue,
  * it does not execute the re-run.
  */
 final class RerunCoalescer
 {
     /**
-     * The complete schema: a single integer `pending` counter per stream. The
+     * The complete schema: an integer `pending` counter per stream, and when it was marked. The
      * absence of any DTO/object column keeps this tier serializable and
      * cross-worker, consistent with the R1 tier-separation invariant.
      *
@@ -50,10 +54,16 @@ final class RerunCoalescer
      */
     private const COLUMNS = [
         'pending' => 8,
+        'since' => 8,
     ];
+
+    /** A stream drains its controls within a second or two; one that took longer is asked again. */
+    public const PENDING_SECONDS = 30;
 
     public function __construct(
         private readonly Table $table,
+        /** @var (\Closure(): int)|null the time, for a test */
+        private readonly ?\Closure $clock = null,
     ) {}
 
     /**
@@ -61,14 +71,17 @@ final class RerunCoalescer
      * and wrap it. The single place the schema is materialised, so a server
      * lifecycle listener (cross-worker shared mmap, created before worker fork)
      * and a unit test stand up byte-identical coalescers.
+     *
+     * @param (\Closure(): int)|null $clock the time, for a test
      */
-    public static function create(int $maxRows): self
+    public static function create(int $maxRows, ?\Closure $clock = null): self
     {
         $table = new Table($maxRows);
         $table->column('pending', Table::TYPE_INT, self::COLUMNS['pending']);
+        $table->column('since', Table::TYPE_INT, self::COLUMNS['since']);
         $table->create();
 
-        return new self($table);
+        return new self($table, $clock);
     }
 
     /**
@@ -77,6 +90,7 @@ final class RerunCoalescer
      * @return bool TRUE only for the signal that transitions the stream from
      *              "no pending re-run" to "one pending re-run" (counter 0→1) —
      *              the caller that should enqueue exactly one `{__ctrl:rerun}`.
+     *              TRUE as well when the mark is too old to be believed, or no room was left for one.
      *              FALSE when a re-run is already pending — the duplicate is
      *              coalesced and MUST NOT enqueue another control.
      */
@@ -84,9 +98,28 @@ final class RerunCoalescer
     {
         // incr creates the row at `pending = 1` when absent, else returns the
         // incremented value. Atomic (row-level) across workers and coroutines.
-        $pending = (int) $this->table->incr($this->key($streamingId), 'pending', 1);
+        $key = $this->key($streamingId);
+        $pending = (int) @$this->table->incr($key, 'pending', 1);
+        if ($pending === 0) {
+            return true; // no row for the mark: one re-run too many is better than none
+        }
+        $now = $this->clock === null ? time() : ($this->clock)();
+        if ($pending === 1) {
+            $this->table->set($key, ['since' => $now]);
 
-        return $pending === 1;
+            return true;
+        }
+        $since = $this->table->get($key, 'since');
+        if (!is_int($since)) {
+            return true; // drained between the two calls: this signal came after it
+        }
+        // 0: the signal that made the row is about to write it. Two workers may both renew an old
+        // mark; that is one re-run too many, once.
+        if ($since === 0 || $now - $since >= self::PENDING_SECONDS) {
+            $this->table->set($key, ['since' => $now]);
+        }
+
+        return $since !== 0 && $now - $since >= self::PENDING_SECONDS;
     }
 
     /**

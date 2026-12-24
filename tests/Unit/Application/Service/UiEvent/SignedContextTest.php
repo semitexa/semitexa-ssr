@@ -75,14 +75,15 @@ final class SignedContextTest extends TestCase
     #[DataProvider('placesToSignIn')]
     public function the_language_is_the_one_it_was_signed_in_whatever_the_caller_names(array $supported, ?string $language): void
     {
-        $before = [LocaleContextStore::getLocale(), LocaleContextStore::getSupportedLocales()];
+        $before = (new \ReflectionClass(LocaleContextStore::class))->getStaticProperties();
         LocaleContextStore::setLocale('uk');
         LocaleContextStore::setSupportedLocales($supported);
         try {
             $claims = SignedContext::verify(SignedContext::sign(['x' => 1, PageLanguage::CLAIM => 'de']));
         } finally {
-            LocaleContextStore::setLocale($before[0]);
-            LocaleContextStore::setSupportedLocales($before[1]);
+            foreach ($before as $property => $value) {
+                (new \ReflectionProperty(LocaleContextStore::class, $property))->setValue(null, $value);
+            }
         }
 
         self::assertSame([PageLanguage::CLAIM => $language, 'x' => 1], array_intersect_key($claims ?? [], ['x' => 1, PageLanguage::CLAIM => 1]));

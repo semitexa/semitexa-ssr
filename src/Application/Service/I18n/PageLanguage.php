@@ -16,8 +16,8 @@ use Semitexa\Locale\Context\LocaleContextStore;
  *
  * An event says the language in its signed context: the one its component was drawn in. What a
  * queue worker or a command draws names none, and its events are answered as the request says.
- * The deferred parts of a page have its language recorded beside them. The stream says its page's
- * in a parameter, which anyone can write, so it is one the site supports.
+ * The deferred parts of a page have its language recorded beside them, and the stream names its
+ * page's in a parameter.
  */
 final class PageLanguage
 {
@@ -33,18 +33,17 @@ final class PageLanguage
         return LocaleContextStore::getSupportedLocales() === [] ? null : LocaleContextStore::getLocale();
     }
 
-    /** @param mixed $recorded what the server wrote down itself: the claim of a verified context, a deferred request's language; none changes nothing */
-    public static function restore(mixed $recorded): void
+    /**
+     * Goes on in the language of the page. Only one the site has now: anyone can write the stream's
+     * parameter, and a page left open would keep a language its site has given up, for every answer
+     * signs the context of the next event.
+     *
+     * @param mixed $named by a verified context, a deferred request's record, a stream; anything else changes nothing
+     */
+    public static function restore(mixed $named): void
     {
-        if (is_string($recorded) && $recorded !== '') {
-            LocaleContextStore::setLocale($recorded);
-        }
-    }
-
-    public static function ofStream(string $locale): void
-    {
-        if (in_array($locale, LocaleContextStore::getSupportedLocales(), true)) {
-            LocaleContextStore::setLocale($locale);
+        if (in_array($named, LocaleContextStore::getSupportedLocales(), true)) {
+            LocaleContextStore::setLocale($named);
         }
     }
 }

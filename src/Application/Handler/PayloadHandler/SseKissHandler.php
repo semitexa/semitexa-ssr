@@ -29,7 +29,7 @@ final class SseKissHandler implements TypedHandlerInterface
 
         [$swooleRequest, $swooleResponse, $server] = $context;
 
-        PageLanguage::ofStream($payload->getLocale());
+        PageLanguage::restore($payload->getLocale());
         $this->sseServer->setServer($server);
         $this->sseServer->handle($swooleRequest, $swooleResponse);
 

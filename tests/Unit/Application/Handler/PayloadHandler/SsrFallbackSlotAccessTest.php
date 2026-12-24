@@ -78,7 +78,7 @@ final class SsrFallbackSlotAccessTest extends TestCase
     private const IMPLICIT_PUBLIC_PAGE = 'hug-orders';
     private const IMPLICIT_PROTECTED_PAGE = 'hug-account';
     /** Every class whose static state a test here replaces: put back as it was, timer and lock included. */
-    private const STATEFUL = [DeferredRequestRegistry::class, TimedSlotProvider::class, HugPagePolicyListener::class];
+    private const STATEFUL = [DeferredRequestRegistry::class, TimedSlotProvider::class, HugPagePolicyListener::class, LocaleContextStore::class];
 
     /** @var array<class-string, array<string, mixed>> */
     private array $statics = [];
@@ -228,13 +228,10 @@ final class SsrFallbackSlotAccessTest extends TestCase
     {
         DeferredRequestRegistry::store('dr_ukrainian', self::PUBLIC_PAGE, [], [], self::BIND_TOKEN, 'uk');
         TimedSlotProvider::$look = static fn (): array => ['language' => LocaleContextStore::getLocale()];
-        $before = LocaleContextStore::getLocale();
+        LocaleContextStore::setSupportedLocales(['en', 'uk']);
         LocaleContextStore::setLocale('en');
-        try {
-            $this->ask(self::PUBLIC_PAGE, 'open_news', 'dr_ukrainian', [DeferredBindCookie::nameFor('dr_ukrainian') => self::BIND_TOKEN]);
-        } finally {
-            LocaleContextStore::setLocale($before);
-        }
+
+        $this->ask(self::PUBLIC_PAGE, 'open_news', 'dr_ukrainian', [DeferredBindCookie::nameFor('dr_ukrainian') => self::BIND_TOKEN]);
 
         self::assertSame(['open_news' => ['language' => 'uk']], TimedSlotProvider::$saw);
     }

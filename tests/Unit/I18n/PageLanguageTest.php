@@ -37,23 +37,24 @@ use Swoole\Http\Server;
  */
 final class PageLanguageTest extends TestCase
 {
-    private string|false $secret = false;
+    /** @var array{string|false, mixed} the process's own and that of $_ENV: one may be there without the other */
+    private array $secret = [false, null];
 
     protected function setUp(): void
     {
-        $this->secret = getenv('APP_SECRET');
+        $this->secret = [getenv('APP_SECRET'), $_ENV['APP_SECRET'] ?? null];
         putenv('APP_SECRET=' . ($_ENV['APP_SECRET'] = 'a-secret-of-this-test'));
     }
 
     protected function tearDown(): void
     {
-        if ($this->secret === false) {
-            putenv('APP_SECRET');
+        [$ofProcess, $ofEnv] = $this->secret;
+        putenv($ofProcess === false ? 'APP_SECRET' : 'APP_SECRET=' . $ofProcess);
+        if ($ofEnv === null) {
             unset($_ENV['APP_SECRET']);
-
-            return;
+        } else {
+            $_ENV['APP_SECRET'] = $ofEnv;
         }
-        putenv('APP_SECRET=' . ($_ENV['APP_SECRET'] = $this->secret));
     }
 
     #[Test]
@@ -95,6 +96,20 @@ final class PageLanguageTest extends TestCase
         $this->inRequest('uk', fn (): int => $this->event($context, $dispatcher));
 
         self::assertSame(['uk', '/uk/orders'], $dispatcher->said);
+    }
+
+    /** The site had German when the page was drawn. Every answer signs the next context, so the page would never leave it. */
+    #[Test]
+    public function a_language_the_site_has_given_up_is_not_brought_back(): void
+    {
+        $dispatcher = self::sayingItsLanguage();
+        $context = $this->drawnIn('de');
+        self::assertSame('de', SignedContext::verify($context)[PageLanguage::CLAIM] ?? null);
+
+        $this->inRequest('uk', fn (): int => $this->event($context, $dispatcher));
+
+        self::assertSame(['uk', '/uk/orders'], $dispatcher->said);
+        self::assertSame('uk', SignedContext::verify($dispatcher->next)[PageLanguage::CLAIM] ?? null);
     }
 
     #[Test]
@@ -171,6 +186,7 @@ final class PageLanguageTest extends TestCase
         yield 'signed by an older release' => [['c' => 'cart']];
         yield 'empty' => [[PageLanguage::CLAIM => '']];
         yield 'not a text' => [[PageLanguage::CLAIM => ['uk']]];
+        yield 'a flag, equal to any text' => [[PageLanguage::CLAIM => true]];
     }
 
     /** @param array<string, mixed> $claims */

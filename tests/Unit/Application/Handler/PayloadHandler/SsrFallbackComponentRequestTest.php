@@ -38,8 +38,12 @@ final class SsrFallbackComponentRequestTest extends TestCase
     private const REQUEST_ID = 'dr_components_fallback';
     private const BIND_TOKEN = 'bind-token-of-the-page';
 
+    /** @var array<string, mixed> the language of the process, as this test found it */
+    private array $language = [];
+
     protected function setUp(): void
     {
+        $this->language = (new \ReflectionClass(LocaleContextStore::class))->getStaticProperties();
         DeferredRequestRegistry::reset();
         DeferredRequestRegistry::initialize(new IsomorphicConfig(enabled: true, deferredContextSize: 8192));
         DeferredRequestRegistry::store(self::REQUEST_ID, 'probe.page', [], [], self::BIND_TOKEN);
@@ -51,6 +55,9 @@ final class SsrFallbackComponentRequestTest extends TestCase
     protected function tearDown(): void
     {
         DeferredRequestRegistry::reset();
+        foreach ($this->language as $property => $value) {
+            (new \ReflectionProperty(LocaleContextStore::class, $property))->setValue(null, $value);
+        }
     }
 
     #[Test]
@@ -112,14 +119,14 @@ final class SsrFallbackComponentRequestTest extends TestCase
         (new \ReflectionProperty(ModuleTemplateCatalog::class, 'twig'))->setValue($templates, $twig);
         (new \ReflectionProperty(ModuleTemplateCatalog::class, 'initialized'))->setValue($templates, true);
         $registry = new \ReflectionProperty(ModuleTemplateRegistry::class, 'catalog');
-        $before = [$registry->getValue(), LocaleContextStore::getLocale()];
+        $before = $registry->getValue();
         ModuleTemplateRegistry::setCatalog($templates);
+        LocaleContextStore::setSupportedLocales(['en', 'uk']);
         LocaleContextStore::setLocale('en');
         try {
             $answer = $this->ask('cmp-1', 'dr_ukrainian', [DeferredBindCookie::nameFor('dr_ukrainian') => self::BIND_TOKEN]);
         } finally {
-            $registry->setValue(null, $before[0]);
-            LocaleContextStore::setLocale($before[1]);
+            $registry->setValue(null, $before);
         }
 
         self::assertSame(['cmp-1' => 'recorded in uk'], $answer->getContext());

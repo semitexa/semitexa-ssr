@@ -27,7 +27,11 @@ class SseKissPayload
     protected string $sessionId = '';
     protected string $deferredRequestId = '';
 
-    /** The language of the page that opens the stream: what its feeds send is in it. */
+    /**
+     * The language of the page that opens the stream: what its feeds make over it is in this one. What
+     * already waits for the session, or is sent again after a reconnect, stays as it was made: a session
+     * is one page's, and every stream of it names the same language.
+     */
     protected string $locale = '';
 
     public function getSessionId(): string

@@ -262,14 +262,7 @@ final class SseControlRouter
             return $this->deny($response, $streamingId, 'subscribe_denied', UiSseEventType::UiError->value);
         }
 
-        $most = SseEnv::int('SSE_MAX_SUBSCRIPTIONS_PER_CONNECTION', self::DEFAULT_MAX_SUBSCRIPTIONS);
-        $held = SubscriptionDtoRegistry::streamingIdsOf($sessionId);
-        if ($most > 0 && count($held) >= $most && !in_array($streamingId, $held, true)) {
-            StaticLoggerBridge::warning('ssr', 'A connection asked for more live subscriptions than SSE_MAX_SUBSCRIPTIONS_PER_CONNECTION allows', [
-                'session_id' => $sessionId,
-                'allowed' => $most,
-            ]);
-
+        if ($owner === null && $this->isAtItsLimit($sessionId, $frame->string('route_name'))) {
             return $this->deny($response, $streamingId, 'subscribe_limit', UiSseEventType::UiError->value);
         }
 
@@ -336,6 +329,11 @@ final class SseControlRouter
             $this->refuseForeign($sessionId, $streamingId, SseControlFrame::SUBSCRIBE);
 
             return $this->deny($response, $streamingId, 'subscribe_denied', UiSseEventType::UiError->value);
+        }
+
+        // Nor may the session have filled up meanwhile, over a connection that replaced this one.
+        if ($owner === null && $this->isAtItsLimit($sessionId, $frame->string('route_name'))) {
+            return $this->deny($response, $streamingId, 'subscribe_limit', UiSseEventType::UiError->value);
         }
 
         // Authorized: register both tiers, THEN push the initial frame.
@@ -418,6 +416,21 @@ final class SseControlRouter
     {
         return SubscriptionDtoRegistry::get($streamingId)?->getSessionId()
             ?? $this->runtime->connectCoordinator?->sessionOf($streamingId);
+    }
+
+    /** Asked for an id nobody holds: one the session has, on any worker, is renewed whatever the limit. */
+    private function isAtItsLimit(string $sessionId, string $feed): bool
+    {
+        $most = SseEnv::int('SSE_MAX_SUBSCRIPTIONS_PER_CONNECTION', self::DEFAULT_MAX_SUBSCRIPTIONS);
+        if ($most <= 0 || count(SubscriptionDtoRegistry::streamingIdsOf($sessionId)) < $most) {
+            return false;
+        }
+        StaticLoggerBridge::warning('ssr', 'A connection asked for more live subscriptions than SSE_MAX_SUBSCRIPTIONS_PER_CONNECTION allows', [
+            'feed' => $feed,
+            'allowed' => $most,
+        ]);
+
+        return true;
     }
 
     /**

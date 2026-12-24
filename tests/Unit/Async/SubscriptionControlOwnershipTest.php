@@ -320,28 +320,43 @@ final class SubscriptionControlOwnershipTest extends TestCase
 
             putenv('SSE_MAX_SUBSCRIPTIONS_PER_CONNECTION=0');
             self::assertStringContainsString('"owner":"' . self::B . '"', $ask($first), '0 is no limit');
+
+            putenv('SSE_MAX_SUBSCRIPTIONS_PER_CONNECTION=1');
+            SubscriptionDtoRegistry::remove($second);
+            self::assertStringContainsString('"owner":"' . self::B . '"', $ask($second), 'one this session holds on another worker is renewed');
         } finally {
             putenv($before === false ? 'SSE_MAX_SUBSCRIPTIONS_PER_CONNECTION' : 'SSE_MAX_SUBSCRIPTIONS_PER_CONNECTION=' . $before);
         }
     }
 
     #[Test]
+    public function a_session_that_filled_up_while_the_first_frame_was_being_built_gets_no_more(): void
+    {
+        $before = getenv('SSE_MAX_SUBSCRIPTIONS_PER_CONNECTION');
+        $this->runtime->reRunner = $this->reRunnerDuringWhich(function (): void {
+            $this->router->attach(new SubscriptionRecord('sse_other', self::B, 'default', ['leads'], 'blob'), self::context(self::B));
+        });
+        try {
+            putenv('SSE_MAX_SUBSCRIPTIONS_PER_CONNECTION=1');
+            $this->router->handle(self::B, self::B_SOCKET, $this->subscribeFrame(self::GHOST));
+        } finally {
+            putenv($before === false ? 'SSE_MAX_SUBSCRIPTIONS_PER_CONNECTION' : 'SSE_MAX_SUBSCRIPTIONS_PER_CONNECTION=' . $before);
+        }
+
+        self::assertSame(['sse_other'], SubscriptionDtoRegistry::streamingIdsOf(self::B));
+        self::assertNull($this->table->get(self::GHOST));
+        $wires = array_column($this->written(), 1);
+        self::assertCount(1, $wires);
+        self::assertStringContainsString('subscribe_limit', $wires[0]);
+    }
+
+    #[Test]
     public function an_id_subscribed_while_the_first_frame_was_being_built_is_not_taken(): void
     {
         // B subscribes a free id; A attaches the same id while B's first re-run runs.
-        $this->runtime->reRunner = new class(function (): void {
+        $this->runtime->reRunner = $this->reRunnerDuringWhich(function (): void {
             $this->router->attach(new SubscriptionRecord(self::GHOST, self::A, 'default', ['leads'], 'blob'), self::context(self::A));
-        }) implements ReRunnerInterface {
-            /** @param \Closure(): void $meanwhile */
-            public function __construct(private \Closure $meanwhile) {}
-
-            public function reRun(ReRunContext $context, array $filterOverride = []): ReRunResult
-            {
-                ($this->meanwhile)();
-
-                return ReRunResult::frame(HttpResponse::json(['owner' => $context->getSessionId()]));
-            }
-        };
+        });
 
         $this->router->handle(self::B, self::B_SOCKET, $this->subscribeFrame(self::GHOST));
 
@@ -568,6 +583,22 @@ final class SubscriptionControlOwnershipTest extends TestCase
     private function subscribeFrame(string $streamingId): array
     {
         return SseControlFrame::subscribe($streamingId, '/leads/feed', 'GET', [], 'leads.feed', '', false);
+    }
+
+    /** @param \Closure(): void $meanwhile */
+    private function reRunnerDuringWhich(\Closure $meanwhile): ReRunnerInterface
+    {
+        return new class($meanwhile) implements ReRunnerInterface {
+            /** @param \Closure(): void $meanwhile */
+            public function __construct(private \Closure $meanwhile) {}
+
+            public function reRun(ReRunContext $context, array $filterOverride = []): ReRunResult
+            {
+                ($this->meanwhile)();
+
+                return ReRunResult::frame(HttpResponse::json(['owner' => $context->getSessionId()]));
+            }
+        };
     }
 
     public static function context(string $sessionId): ReRunContext

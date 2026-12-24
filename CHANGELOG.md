@@ -17,6 +17,7 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 ### Fixed
 - Frames kept for sessions that never came back filled their shared table for good, and every later one was refused until a restart; when it is full, those older than ten minutes are dropped.
 - A page with deferred blocks answered with an error when their shared table was full; the blocks are drawn with the page now.
+- A live block whose update was lost on its way (the shared table of frames was full, a worker died) got no update again until the page was opened anew; the next change asks again after 30 seconds.
 - A live subscription that found no room in the shared table opened without updates and said nothing; the log now names it and the setting to raise.
 - A live stream whose session id is all digits could end the worker process when its lock was held up as it closed, or fail the sweep of abandoned subscriptions.
 

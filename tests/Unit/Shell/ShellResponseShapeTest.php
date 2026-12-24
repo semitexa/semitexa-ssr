@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Semitexa\Ssr\Tests\Unit\Shell;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Core\Lifecycle\CurrentRequestStore;
@@ -61,17 +62,54 @@ final class ShellResponseShapeTest extends TestCase
         return $response->toCoreResponse();
     }
 
-    private function served(string $uri): Request
+    /** @param array<string, string> $headers */
+    private function served(string $uri, array $headers = []): Request
     {
         return new Request(
             method: 'GET',
             uri: $uri,
-            headers: [],
+            headers: $headers,
             query: [],
             post: [],
             server: ['request_uri' => $uri],
             cookies: [],
         );
+    }
+
+    /** @return iterable<string, array{array<string, string>, bool}> */
+    public static function clients(): iterable
+    {
+        yield 'a visitor' => [[], false];
+        yield 'an empty header' => [['X-Semitexa-Shell' => ''], false];
+        yield 'one that says no' => [['X-Semitexa-Shell' => '0'], false];
+        yield 'a tab opened before it could tell releases apart' => [['X-Semitexa-Shell' => '1'], false];
+        yield 'not a number' => [['X-Semitexa-Shell' => 'yes'], false];
+        yield 'one that tells releases apart' => [['X-Semitexa-Shell' => '2'], true];
+        yield 'a later one' => [['X-Semitexa-Shell' => ' 10 '], true];
+    }
+
+    /**
+     * A tab left open over a release ran the arriving page's new scripts on the core it was opened
+     * with: "does not provide an export named …", and the page's components stayed empty.
+     *
+     * @param array<string, string> $headers
+     */
+    #[Test]
+    #[DataProvider('clients')]
+    public function onlyAClientThatTellsReleasesApartGetsAPageInParts(array $headers, bool $inParts): void
+    {
+        CurrentRequestStore::set($this->served('/orders', $headers));
+
+        $body = $this->respond(self::PAGE)->getContent();
+
+        if (!$inParts) {
+            self::assertSame(self::PAGE, $body);
+
+            return;
+        }
+        $payload = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
+        self::assertSame('/orders', $payload['url']);
+        self::assertSame('<main data-shell-region="main"><h1>Orders</h1></main>', $payload['regions']['main']);
     }
 
     #[Test]

@@ -36,6 +36,9 @@ use Semitexa\Ssr\Domain\Model\SubscriptionRecord;
  */
 final class SseControlRouter
 {
+    /** A page asks for one per grid, widget or live block; the rows are shared by every visitor of the server. */
+    public const int DEFAULT_MAX_SUBSCRIPTIONS = 128;
+
     public function __construct(
         private readonly SseRuntime $runtime,
         private readonly SseFrameFactory $frames,
@@ -259,6 +262,10 @@ final class SseControlRouter
             return $this->deny($response, $streamingId, 'subscribe_denied', UiSseEventType::UiError->value);
         }
 
+        if ($owner === null && $this->isAtItsLimit($sessionId, $frame->string('route_name'))) {
+            return $this->deny($response, $streamingId, 'subscribe_limit', UiSseEventType::UiError->value);
+        }
+
         // A subscription admitted on HUG carries the tenant its request resolved;
         // it must be the tenant this KISS connection captured, or one tenant's
         // page could attach another tenant's feed. A named frame always carries
@@ -322,6 +329,11 @@ final class SseControlRouter
             $this->refuseForeign($sessionId, $streamingId, SseControlFrame::SUBSCRIBE);
 
             return $this->deny($response, $streamingId, 'subscribe_denied', UiSseEventType::UiError->value);
+        }
+
+        // Nor may the session have filled up meanwhile, over a connection that replaced this one.
+        if ($owner === null && $this->isAtItsLimit($sessionId, $frame->string('route_name'))) {
+            return $this->deny($response, $streamingId, 'subscribe_limit', UiSseEventType::UiError->value);
         }
 
         // Authorized: register both tiers, THEN push the initial frame.
@@ -404,6 +416,21 @@ final class SseControlRouter
     {
         return SubscriptionDtoRegistry::get($streamingId)?->getSessionId()
             ?? $this->runtime->connectCoordinator?->sessionOf($streamingId);
+    }
+
+    /** Asked for an id nobody holds: one the session has, on any worker, is renewed whatever the limit. */
+    private function isAtItsLimit(string $sessionId, string $feed): bool
+    {
+        $most = SseEnv::int('SSE_MAX_SUBSCRIPTIONS_PER_CONNECTION', self::DEFAULT_MAX_SUBSCRIPTIONS);
+        if ($most <= 0 || count(SubscriptionDtoRegistry::streamingIdsOf($sessionId)) < $most) {
+            return false;
+        }
+        StaticLoggerBridge::warning('ssr', 'A connection asked for more live subscriptions than SSE_MAX_SUBSCRIPTIONS_PER_CONNECTION allows', [
+            'feed' => $feed,
+            'allowed' => $most,
+        ]);
+
+        return true;
     }
 
     /**

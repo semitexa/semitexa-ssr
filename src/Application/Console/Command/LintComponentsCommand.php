@@ -14,6 +14,7 @@ use Semitexa\Ssr\Application\Service\Component\ComponentReferenceScanner;
 use Semitexa\Ssr\Application\Service\Extension\TwigExtensionRegistry;
 use Semitexa\Ssr\Application\Service\Template\ModuleTemplateRegistry;
 use Semitexa\Ssr\Application\Service\Template\TemplateCheck;
+use Semitexa\Ssr\Application\Service\Template\ThemeTemplates;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
@@ -53,12 +54,8 @@ final class LintComponentsCommand extends Command
         TwigExtensionRegistry::setClassDiscovery(isset($this->classDiscovery) ? $this->classDiscovery : new ClassDiscovery());
 
         $named = array_map(static fn (array $module): string => $module['path'], ModuleTemplateRegistry::getModulePaths());
-        // A theme's own version of a module's template: src/theme/<theme>/<module>/templates, as ThemeAwareTwigLoader reads it.
-        $overrides = [];
-        foreach (glob(ProjectRoot::get() . '/src/theme/*/*/templates', GLOB_ONLYDIR) ?: [] as $directory) {
-            $overrides[$directory] = basename(dirname($directory));
-        }
-        $roots = [...array_values($named), ...array_keys($overrides)];
+        $themes = new ThemeTemplates(ProjectRoot::get());
+        $roots = [...array_values($named), ...array_keys(array_merge([], ...array_column($themes->themes(), 'own')))];
         $known = array_keys($this->catalog->all());
         $issues = [];
         foreach ((new ComponentReferenceScanner())->unknownReferences($roots, $known) as $issue) {
@@ -67,7 +64,10 @@ final class LintComponentsCommand extends Command
                 : sprintf('component(\'%s\') — no #[AsComponent] has this name%s', $issue['name'], $issue['suggestion'] === null ? '' : sprintf("; did you mean '%s'?", $issue['suggestion']))];
         }
         $templates = new TemplateCheck(ModuleTemplateRegistry::getTwig());
-        $broken = $templates->problems($named, $overrides);
+        $broken = $templates->problems($named, $themes->themes());
+        foreach ($themes->unreadable() as $path) {
+            $broken[] = ['file' => $path, 'line' => null, 'message' => 'could not be read, so the templates of this theme were not all checked'];
+        }
         $errors = [...$issues, ...array_map(static fn (array $problem): array => ['path' => $problem['file'], 'line' => $problem['line'] ?? 0, 'message' => $problem['message']], $broken)];
 
         if ($json) {

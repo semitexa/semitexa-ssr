@@ -86,7 +86,7 @@ final class TemplateCheckTest extends TestCase
     public function use_source_block_and_a_list_with_nothing_in_it_that_exists_are_references_too(): void
     {
         $this->write('a.html.twig', "\n{% use '@shop/none-a.twig' %}");
-        $this->write('b.html.twig', "{% include ['@shop/none-b.twig', '@shop/none-c.twig'] %}\n{{ include(['@shop/none-d.twig']) }}");
+        $this->write('b.html.twig', "{% include ['@shop/none-b.twig', '@shop/none-c.twig'] %}\n{{ include(['@shop/none-d.twig']) }}\n{% include [] %}{% include [] ignore missing %}");
         $this->write('c.html.twig', "{{ source('@shop/none-e.twig') }}\n{{ block('x', '@shop/none-f.twig') }}");
         $this->write('d.html.twig', "{% extends ['@shop/none-g.twig', '@shop/none-h.twig'] %}");
         $this->write('partials/fine.html.twig', "{% use '@shop/partials/fine.html.twig' %}{{ source('@shop/none.twig', true) }}{{ source('@shop/none.twig', ignore_missing: true) }}"
@@ -96,6 +96,7 @@ final class TemplateCheckTest extends TestCase
             ['a.html.twig', 2, 'Template "@shop/none-a.twig" does not exist.'],
             ['b.html.twig', 1, 'None of the templates "@shop/none-b.twig", "@shop/none-c.twig" exists'],
             ['b.html.twig', 2, 'Template "@shop/none-d.twig" does not exist.'],
+            ['b.html.twig', 3, 'The list of templates is empty: there is none to take'],
             ['c.html.twig', 1, 'Template "@shop/none-e.twig" does not exist.'],
             ['c.html.twig', 2, 'Template "@shop/none-f.twig" does not exist.'],
             ['d.html.twig', 1, 'None of the templates "@shop/none-g.twig", "@shop/none-h.twig" exists'],
@@ -108,15 +109,18 @@ final class TemplateCheckTest extends TestCase
     {
         $this->write('page.html.twig', "{% include '@shop/part.html.twig' %}");
         mkdir($this->dir . '-theme');
-        $this->write('../' . basename($this->dir) . '-theme/page.html.twig', "{% include '@shop/part.html.twig' %}\n{% include '@shop/none.twig' %}");
+        $this->write('../' . basename($this->dir) . '-theme/page.html.twig', "{% include '@shop/part.html.twig' %}{% include '@project-layouts-shop/part.html.twig' %}\n{% include '@shop/none.twig' %}\n{% include '@shop/./../" . basename($this->dir) . "-theme/part.html.twig' %}");
         $this->write('../' . basename($this->dir) . '-theme/part.html.twig', '{% if x %}');
         $this->write('../' . basename($this->dir) . '-theme/whole.html.twig', '{{ x }}');
+        /** @var array<string, string> $own */
+        $own = [$this->dir . '-theme' => 'shop'];
 
         self::assertSame([
             ['page.html.twig', 1, 'Template "@shop/part.html.twig" does not exist.'],
             ['theme/page.html.twig', 2, 'Template "@shop/none.twig" does not exist.'],
+            ['theme/page.html.twig', 3, 'Template "@shop/./../' . basename($this->dir) . '-theme/part.html.twig" does not exist.'],
             ['theme/part.html.twig', 1, 'Unexpected end of template'],
-        ], $this->problems(4, [$this->dir . '-theme' => 'shop']));
+        ], $this->problems(4, [['own' => $own, 'drawsFrom' => $own]]));
     }
 
     /** What exists, what may be missing by its own word, and what is only known when the page is drawn. */
@@ -139,16 +143,16 @@ final class TemplateCheckTest extends TestCase
     }
 
     /**
-     * @param array<string, string> $overrides
+     * @param list<array{own: array<string, string>, drawsFrom: array<string, string>}> $themes
      *
      * @return list<array{string, int|null, string}>
      */
-    private function problems(int $checked, array $overrides = []): array
+    private function problems(int $checked, array $themes = []): array
     {
         $loader = new FilesystemLoader();
         $loader->addPath($this->dir, 'shop');
         $check = new TemplateCheck(new Environment($loader));
-        $problems = $check->problems(['shop' => $this->dir], $overrides);
+        $problems = $check->problems(['shop' => $this->dir], $themes);
         self::assertSame($checked, $check->checked());
 
         return array_map(

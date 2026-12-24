@@ -29,29 +29,30 @@ final class TemplateCheck
     private int $checked = 0;
 
     /** @var array<string, string> directory of a theme's overrides => the namespace they stand in for, while one is read */
-    private array $overrides = [];
+    private array $drawsFrom = [];
 
     public function __construct(private readonly Environment $twig) {}
 
     /**
      * @param array<string, string> $roots the namespace a page names it by (`@name/…`) => the directory read for *.twig
-     *
-     * @param array<string, string> $overrides directory of a theme's own versions of them => that namespace
+     * @param list<array{own: array<string, string>, drawsFrom: array<string, string>}> $themes {@see ThemeTemplates::themes()}
      *
      * @return list<array{file: string, line: int|null, message: string}>
      */
-    public function problems(array $roots, array $overrides = []): array
+    public function problems(array $roots, array $themes = []): array
     {
         $problems = [];
         foreach ($roots as $namespace => $root) {
             array_push($problems, ...$this->under($root, $namespace));
         }
-        // A theme may add a part that only its own templates name: known to them, and to no one else.
-        $this->overrides = $overrides;
-        foreach ($overrides as $root => $namespace) {
-            array_push($problems, ...$this->under($root, $namespace));
+        // A theme may add a part that only its own templates, and those of a theme that extends it, name.
+        foreach ($themes as $theme) {
+            $this->drawsFrom = $theme['drawsFrom'];
+            foreach ($theme['own'] as $root => $namespace) {
+                array_push($problems, ...$this->under($root, $namespace));
+            }
         }
-        $this->overrides = [];
+        $this->drawsFrom = [];
 
         return $problems;
     }
@@ -83,9 +84,11 @@ final class TemplateCheck
                 $this->twig->setLoader($loader);
             }
             foreach ($this->missing($module) as [$names, $line]) {
-                $problems[] = ['file' => $path, 'line' => $line, 'message' => count($names) === 1
-                    ? sprintf('Template "%s" does not exist.', $names[0])
-                    : sprintf('None of the templates "%s" exists.', implode('", "', $names))];
+                $problems[] = ['file' => $path, 'line' => $line, 'message' => match (count($names)) {
+                    0 => 'The list of templates is empty: there is none to take.',
+                    1 => sprintf('Template "%s" does not exist.', $names[0]),
+                    default => sprintf('None of the templates "%s" exists.', implode('", "', $names)),
+                }];
             }
         }
 
@@ -97,7 +100,7 @@ final class TemplateCheck
         return $this->checked;
     }
 
-    /** @return list<array{non-empty-list<string>, int}> what is named, one or a list to take the first of, and where */
+    /** @return list<array{list<string>, int}> what is named, one or a list to take the first of, and where */
     private function missing(Node $node, bool $parentMayBeMissing = false): array
     {
         $missing = [];
@@ -116,7 +119,7 @@ final class TemplateCheck
         $all = [$named, ...array_map(static fn (Node $trait): Node => $trait->getNode('template'), $node instanceof ModuleNode ? iterator_to_array($node->getNode('traits'), false) : [])];
         foreach ($all as $one) {
             $names = self::constant($one);
-            if ($one !== null && $names !== [] && array_filter($names, $this->exists(...)) === []) {
+            if ($one !== null && $names !== null && array_filter($names, $this->exists(...)) === []) {
                 $missing[] = [$names, $one->getTemplateLine()];
             }
         }
@@ -136,14 +139,14 @@ final class TemplateCheck
         return $missing;
     }
 
-    /** @return list<string> the names a template or a list of them is given by; none where one is known only when drawn */
-    private static function constant(?Node $named): array
+    /** @return list<string>|null the names a template or a list of them is given by; null where one is known only when drawn */
+    private static function constant(?Node $named): ?array
     {
         $names = [];
         foreach ($named instanceof ArrayExpression ? array_column($named->getKeyValuePairs(), 'value') : [$named] as $one) {
             $name = $one instanceof ConstantExpression ? $one->getAttribute('value') : null;
             if (!is_string($name)) {
-                return [];
+                return null;
             }
             $names[] = $name;
         }
@@ -156,9 +159,13 @@ final class TemplateCheck
         if ($this->twig->getLoader()->exists($name)) {
             return true;
         }
-        foreach ($this->overrides as $root => $namespace) {
-            if (str_starts_with($name, "@{$namespace}/") && is_file($root . substr($name, strlen($namespace) + 1))) {
-                return true;
+        // As ThemeAwareTwigLoader finds it: by the module's name, in either spelling, and inside that directory.
+        if (preg_match('#^@(?:project-layouts-)?([^/]+)/([^/].*)$#', $name, $asked) === 1 && !str_contains($asked[2], '..')) {
+            foreach ($this->drawsFrom as $root => $namespace) {
+                $file = $namespace === $asked[1] ? realpath("{$root}/{$asked[2]}") : false;
+                if ($file !== false && str_starts_with($file, realpath($root) . '/') && is_file($file)) {
+                    return true;
+                }
             }
         }
 

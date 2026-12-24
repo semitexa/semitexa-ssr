@@ -23,6 +23,7 @@ use Semitexa\Core\Pipeline\PipelineListenerRegistry;
 use Semitexa\Core\Pipeline\RequestPipelineContext;
 use Semitexa\Core\Request;
 use Semitexa\Core\Tenant\TenantContextStoreInterface;
+use Semitexa\Locale\Context\LocaleContextStore;
 use Semitexa\Ssr\Application\Handler\PayloadHandler\SsrFallbackHandler;
 use Semitexa\Ssr\Application\Payload\Request\SsrFallbackPayload;
 use Semitexa\Ssr\Application\Service\Async\AsyncResourceSseServer;
@@ -219,6 +220,23 @@ final class SsrFallbackSlotAccessTest extends TestCase
         // The same browser after signing out, inside the request's lifetime.
         $this->expectException(AuthenticationRequiredException::class);
         $this->ask(self::PROTECTED_PAGE, 'owner_orders', 'dr_live', $bound);
+    }
+
+    /** The stream of a page at /uk/... was refused, and the fallback's address names no language. */
+    #[Test]
+    public function a_live_requests_slots_are_drawn_in_the_language_of_its_page(): void
+    {
+        DeferredRequestRegistry::store('dr_ukrainian', self::PUBLIC_PAGE, [], [], self::BIND_TOKEN, 'uk');
+        TimedSlotProvider::$look = static fn (): array => ['language' => LocaleContextStore::getLocale()];
+        $before = LocaleContextStore::getLocale();
+        LocaleContextStore::setLocale('en');
+        try {
+            $this->ask(self::PUBLIC_PAGE, 'open_news', 'dr_ukrainian', [DeferredBindCookie::nameFor('dr_ukrainian') => self::BIND_TOKEN]);
+        } finally {
+            LocaleContextStore::setLocale($before);
+        }
+
+        self::assertSame(['open_news' => ['language' => 'uk']], TimedSlotProvider::$saw);
     }
 
     /** The answer is HTML put together for a query string: no browser may read it as anything else. */

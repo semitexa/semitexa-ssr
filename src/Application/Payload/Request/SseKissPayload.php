@@ -27,6 +27,9 @@ class SseKissPayload
     protected string $sessionId = '';
     protected string $deferredRequestId = '';
 
+    /** The language of the page that opens the stream: what its feeds send is in it. */
+    protected string $locale = '';
+
     public function getSessionId(): string
     {
         return $this->sessionId;
@@ -45,5 +48,15 @@ class SseKissPayload
     public function setDeferredRequestId(string $deferredRequestId): void
     {
         $this->deferredRequestId = $deferredRequestId;
+    }
+
+    public function getLocale(): string
+    {
+        return $this->locale;
+    }
+
+    public function setLocale(string $locale): void
+    {
+        $this->locale = $locale;
     }
 }

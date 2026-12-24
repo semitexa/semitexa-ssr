@@ -139,7 +139,7 @@ final class ShellResponseShapeTest extends TestCase
         self::assertSame([['src' => '/assets/app.js', 'type' => '', 'attrs' => []]], $payload['assets']['js']);
         self::assertSame('', $payload['deferredManifest'], 'this page defers nothing');
         self::assertSame(
-            ['semitexa-ui-sse-session' => '', 'semitexa-ui-transport-mode' => ''],
+            ['semitexa-ui-sse-session' => '', 'semitexa-ui-transport-mode' => '', 'semitexa-ui-locale' => ''],
             $payload['pageMeta'],
             'this page has no stream, and says so',
         );

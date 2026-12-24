@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Semitexa\Ssr\Application\Service\UiEvent;
 
 use Semitexa\Core\Queue\QueuedOrigin;
+use Semitexa\Ssr\Application\Service\I18n\PageLanguage;
 
 /**
  * Server-side, opaque-to-client signed context substrate.
@@ -42,6 +43,7 @@ final class SignedContext
         $issuedAt = time();
         $claims['iat'] = $issuedAt;
         $claims['exp'] = $issuedAt + $ttl;
+        $claims[PageLanguage::CLAIM] = PageLanguage::current();
 
         // Bound to the session and tenant it was minted for (when a request is
         // running, or a job queued by one): replaying it from another session

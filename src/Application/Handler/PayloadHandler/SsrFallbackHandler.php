@@ -16,6 +16,7 @@ use Semitexa\Ssr\Application\Service\DeferredBlockOrchestrator;
 use Semitexa\Ssr\Application\Service\DeferredComponentFallbackRenderer;
 use Semitexa\Ssr\Application\Service\DeferredSlotAccessGate;
 use Semitexa\Ssr\Application\Service\HugNotFound;
+use Semitexa\Ssr\Application\Service\I18n\PageLanguage;
 use Semitexa\Ssr\Application\Service\Isomorphic\DeferredBindCookie;
 use Semitexa\Ssr\Application\Service\Isomorphic\DeferredRequestRegistry;
 
@@ -63,6 +64,7 @@ final class SsrFallbackHandler implements TypedHandlerInterface
                 }
                 $pageContext = $entry->pageContext;
                 $served = true;
+                PageLanguage::restore($entry->locale);
             }
         }
 
@@ -118,6 +120,7 @@ final class SsrFallbackHandler implements TypedHandlerInterface
         if ($invalid !== []) {
             throw HugNotFound::of('Deferred component', array_values($invalid));
         }
+        PageLanguage::restore($entry->locale);
 
         return $this->components->render(
             array_map(static fn (string $id): array => $recorded[$id], $instanceIds),

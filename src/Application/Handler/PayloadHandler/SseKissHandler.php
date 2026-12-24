@@ -12,6 +12,7 @@ use Semitexa\Core\Http\Response\ResourceResponse;
 use Semitexa\Core\Server\SwooleBootstrap;
 use Semitexa\Ssr\Application\Payload\Request\SseKissPayload;
 use Semitexa\Ssr\Application\Service\Async\SseServer;
+use Semitexa\Ssr\Application\Service\I18n\PageLanguage;
 
 #[AsPayloadHandler(payload: SseKissPayload::class, resource: ResourceResponse::class)]
 final class SseKissHandler implements TypedHandlerInterface
@@ -28,6 +29,7 @@ final class SseKissHandler implements TypedHandlerInterface
 
         [$swooleRequest, $swooleResponse, $server] = $context;
 
+        PageLanguage::ofStream($payload->getLocale());
         $this->sseServer->setServer($server);
         $this->sseServer->handle($swooleRequest, $swooleResponse);
 

@@ -8,13 +8,23 @@ use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Core\Exception\NotFoundException;
 use Semitexa\Core\Http\Response\ResourceResponse;
+use Semitexa\Core\Log\LoggerInterface;
 use Semitexa\Core\Request;
+use Semitexa\Locale\Context\LocaleContextStore;
 use Semitexa\Ssr\Application\Handler\PayloadHandler\SsrFallbackHandler;
 use Semitexa\Ssr\Application\Payload\Request\SsrFallbackPayload;
+use Semitexa\Ssr\Application\Service\Component\ComponentCatalog;
+use Semitexa\Ssr\Application\Service\Component\ComponentHtmlRenderer;
 use Semitexa\Ssr\Application\Service\DeferredBlockOrchestrator;
+use Semitexa\Ssr\Application\Service\DeferredComponentFallbackRenderer;
 use Semitexa\Ssr\Application\Service\Isomorphic\DeferredBindCookie;
 use Semitexa\Ssr\Application\Service\Isomorphic\DeferredRequestRegistry;
+use Semitexa\Ssr\Application\Service\Template\ModuleTemplateCatalog;
+use Semitexa\Ssr\Application\Service\Template\ModuleTemplateRegistry;
 use Semitexa\Ssr\Configuration\IsomorphicConfig;
+use Twig\Environment;
+use Twig\Loader\ArrayLoader;
+use Twig\TwigFunction;
 
 /**
  * tk-sse-drain-graceful-handoff: GET /__semitexa_hug?components=… draws the deferred
@@ -88,8 +98,35 @@ final class SsrFallbackComponentRequestTest extends TestCase
         $this->ask('cmp-1', '', []);
     }
 
+    /** The stream of a page at /uk/... was refused, and the fallback's address names no language. */
+    #[Test]
+    public function aComponentIsDrawnInTheLanguageOfItsPage(): void
+    {
+        DeferredRequestRegistry::store('dr_ukrainian', 'probe.page', [], [], self::BIND_TOKEN, 'uk');
+        DeferredRequestRegistry::storeComponentInstances('dr_ukrainian', [
+            ['instance_id' => 'cmp-1', 'name' => 'probe.card', 'props' => ['who' => 'recorded']],
+        ]);
+        $twig = new Environment(new ArrayLoader(['probe-card.twig' => '{{ who }} in {{ locale() }}']));
+        $twig->addFunction(new TwigFunction('locale', LocaleContextStore::getLocale(...)));
+        $templates = new ModuleTemplateCatalog();
+        (new \ReflectionProperty(ModuleTemplateCatalog::class, 'twig'))->setValue($templates, $twig);
+        (new \ReflectionProperty(ModuleTemplateCatalog::class, 'initialized'))->setValue($templates, true);
+        $registry = new \ReflectionProperty(ModuleTemplateRegistry::class, 'catalog');
+        $before = [$registry->getValue(), LocaleContextStore::getLocale()];
+        ModuleTemplateRegistry::setCatalog($templates);
+        LocaleContextStore::setLocale('en');
+        try {
+            $answer = $this->ask('cmp-1', 'dr_ukrainian', [DeferredBindCookie::nameFor('dr_ukrainian') => self::BIND_TOKEN]);
+        } finally {
+            $registry->setValue(null, $before[0]);
+            LocaleContextStore::setLocale($before[1]);
+        }
+
+        self::assertSame(['cmp-1' => 'recorded in uk'], $answer->getContext());
+    }
+
     /** @param array<string, string> $cookies */
-    private function ask(string $components, string $requestId, array $cookies): void
+    private function ask(string $components, string $requestId, array $cookies): ResourceResponse
     {
         $payload = new SsrFallbackPayload();
         $payload->setComponents($components);
@@ -98,6 +135,7 @@ final class SsrFallbackComponentRequestTest extends TestCase
         $handler = new SsrFallbackHandler();
         (new \ReflectionProperty(SsrFallbackHandler::class, 'orchestrator'))
             ->setValue($handler, new DeferredBlockOrchestrator());
+        (new \ReflectionProperty(SsrFallbackHandler::class, 'components'))->setValue($handler, $this->fallbackRenderer());
         (new \ReflectionProperty(SsrFallbackHandler::class, 'request'))->setValue($handler, new Request(
             method: 'GET',
             uri: '/__semitexa_hug',
@@ -108,6 +146,24 @@ final class SsrFallbackComponentRequestTest extends TestCase
             cookies: $cookies,
         ));
 
-        $handler->handle($payload, new ResourceResponse());
+        return $handler->handle($payload, new ResourceResponse());
+    }
+
+    private function fallbackRenderer(): DeferredComponentFallbackRenderer
+    {
+        $catalog = new ComponentCatalog();
+        (new \ReflectionProperty(ComponentCatalog::class, 'initialized'))->setValue($catalog, true);
+        $catalog->register([
+            'class' => self::class, 'name' => 'probe.card', 'template' => 'probe-card.twig', 'layout' => null,
+            'cacheable' => false, 'event' => null, 'triggers' => [], 'script' => null,
+        ]);
+        $html = new ComponentHtmlRenderer();
+        (new \ReflectionProperty(ComponentHtmlRenderer::class, 'catalog'))->setValue($html, $catalog);
+
+        $renderer = new DeferredComponentFallbackRenderer();
+        (new \ReflectionProperty(DeferredComponentFallbackRenderer::class, 'componentRenderer'))->setValue($renderer, $html);
+        (new \ReflectionProperty(DeferredComponentFallbackRenderer::class, 'logger'))->setValue($renderer, self::createStub(LoggerInterface::class));
+
+        return $renderer;
     }
 }

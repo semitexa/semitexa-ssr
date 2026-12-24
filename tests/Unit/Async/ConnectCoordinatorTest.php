@@ -323,6 +323,32 @@ final class ConnectCoordinatorTest extends TestCase
     // helpers
     // -----------------------------------------------------------------------
 
+    /** Without a row it gets no updates, but sorting and paging go by its live state; that went by the rows only, and stayed for good. */
+    #[Test]
+    public function a_subscription_the_full_table_refuses_works_until_its_session_closes(): void
+    {
+        [$coordinator, $subs] = $this->coordinator();
+        $refused = null;
+        for ($i = 0; $i < 300 && $refused === null; $i++) {
+            $coordinator->onConnect($this->record("full_{$i}", 'sse_full', 'tenant', ['scope']), $this->reRunContext('sse_full'));
+            if ($subs->get("full_{$i}") === null) {
+                $refused = "full_{$i}";
+            }
+        }
+
+        self::assertNotNull($refused, 'the table has 64 rows');
+        self::assertNotNull(SubscriptionDtoRegistry::get($refused));
+        self::assertSame([], $coordinator->reapSession('sse_full', null, static fn (): int => 0));
+        self::assertNotNull(SubscriptionDtoRegistry::get($refused), 'a newer connection has the session, and it may be its own');
+
+        self::assertSame([$refused], $coordinator->releaseLocalContexts('sse_full', PHP_INT_MAX), 'on another worker: nothing here is its own');
+        SubscriptionDtoRegistry::set($refused, $this->reRunContext('sse_full'));
+
+        self::assertCount($i, $coordinator->reapSession('sse_full'));
+        self::assertSame([], SubscriptionDtoRegistry::streamingIdsOf('sse_full'));
+        self::assertSame(0, $subs->count());
+    }
+
     /**
      * Wire a ConnectCoordinator over real R1 + R3 stores (real Swoole\Tables), the
      * real R3 subscriber (for its desiredChannels/channelDiff seam), and a

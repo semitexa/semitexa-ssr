@@ -45,7 +45,7 @@ readonly class IsomorphicConfig
         $this->templateAssetsPath = self::normalizeTemplateAssetsPath($templateAssetsPath);
         $this->deferredContextSize = $deferredContextSize;
         $this->requestSnapshotSize = $requestSnapshotSize;
-        $this->deferredRequestRows = max(64, $deferredRequestRows);
+        $this->deferredRequestRows = max(256, $deferredRequestRows);
     }
 
     public static function fromEnvironment(): self

@@ -183,7 +183,7 @@ final class DeferredRequestRegistry
      * query and headers. A 7 000-character query took every deferred page to a
      * 500, since store() and storeRequestSnapshot() refuse an oversized row,
      * and any visitor can send one. The renderers ask first and render such a
-     * page's slots inline, as for a crawler.
+     * page's slots inline, as for a crawler. So is a page that comes when the table is nearly full.
      *
      * @param array<mixed> $pageContext what the page renders with, as store() takes it
      * @param array<string, mixed>|null $snapshot the current Swoole request's by default
@@ -203,7 +203,8 @@ final class DeferredRequestRegistry
             return false;
         }
 
-        return strlen($context) + self::SESSION_HEADROOM <= $contextSize && strlen($request) <= $snapshotSize;
+        return strlen($context) + self::SESSION_HEADROOM <= $contextSize && strlen($request) <= $snapshotSize
+            && (self::$table === null || self::$table->count() < self::$table->getSize() * 0.6); // Swoole refuses a new key at about 0.7
     }
 
     /** What store() may add to a context after fits() measured it: the UI SSE session id. */

@@ -73,8 +73,8 @@ final class SseTableRowsTest extends TestCase
     public static function deferredRows(): iterable
     {
         yield 'not set' => ['', 4096];
-        yield 'set' => ['256', 256];
-        yield 'too few to serve a page' => ['0', 64];
+        yield 'set' => ['1024', 1024];
+        yield 'too few to serve a page' => ['0', 256];
         yield 'a typing mistake' => ['many', 4096];
     }
 

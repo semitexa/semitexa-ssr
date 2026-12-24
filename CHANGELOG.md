@@ -10,6 +10,7 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 ### Fixed
 - A tab left open over a release showed pages without their components. In the app shell a click fetches the next page in parts, and the page's new scripts then ran on the core of the release the tab was opened with. Such a tab now loads the next page whole.
   - Pages are sent in parts to a client that says `X-Semitexa-Shell: 2`, as the `semitexa/platform-ui` of the same release does; `1` gets the document. With an older `semitexa/platform-ui` every click loads the whole page: update the two together.
+- On a page with the language in its address (`/uk/…`) a live component came back in the site's default language after its first click, its links without the prefix. The answer to an event or an upload is in the language the component was drawn in, and the deferred parts of a page whose stream was refused are drawn in the page's. `/__semitexa_kiss` takes the page's language in `locale`, one the site supports, for what its live feeds send.
 
 ## 2026.12.24.0813 — 2026-12-24
 

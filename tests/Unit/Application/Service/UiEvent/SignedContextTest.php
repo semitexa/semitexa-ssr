@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace Semitexa\Ssr\Tests\Unit\Application\Service\UiEvent;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
+use Semitexa\Locale\Context\LocaleContextStore;
+use Semitexa\Ssr\Application\Service\I18n\PageLanguage;
 use Semitexa\Ssr\Application\Service\UiEvent\SignedContext;
 
 final class SignedContextTest extends TestCase
@@ -58,6 +61,32 @@ final class SignedContextTest extends TestCase
         self::assertSame('click', $verified['event']);
         self::assertArrayHasKey('iat', $verified);
         self::assertArrayHasKey('exp', $verified);
+    }
+
+    /** @return iterable<string, array{list<string>, ?string}> what the locale phase found the site to support */
+    public static function placesToSignIn(): iterable
+    {
+        yield 'a request, in Ukrainian' => [['en', 'uk'], 'uk'];
+        yield 'no request: a queue worker, a command' => [[], null];
+    }
+
+    /** @param list<string> $supported */
+    #[Test]
+    #[DataProvider('placesToSignIn')]
+    public function the_language_is_the_one_it_was_signed_in_whatever_the_caller_names(array $supported, ?string $language): void
+    {
+        $before = (new \ReflectionClass(LocaleContextStore::class))->getStaticProperties();
+        LocaleContextStore::setLocale('uk');
+        LocaleContextStore::setSupportedLocales($supported);
+        try {
+            $claims = SignedContext::verify(SignedContext::sign(['x' => 1, PageLanguage::CLAIM => 'de']));
+        } finally {
+            foreach ($before as $property => $value) {
+                (new \ReflectionProperty(LocaleContextStore::class, $property))->setValue(null, $value);
+            }
+        }
+
+        self::assertSame([PageLanguage::CLAIM => $language, 'x' => 1], array_intersect_key($claims ?? [], ['x' => 1, PageLanguage::CLAIM => 1]));
     }
 
     #[Test]

@@ -23,6 +23,7 @@ use Semitexa\Core\Pipeline\PipelineListenerRegistry;
 use Semitexa\Core\Pipeline\RequestPipelineContext;
 use Semitexa\Core\Request;
 use Semitexa\Core\Tenant\TenantContextStoreInterface;
+use Semitexa\Locale\Context\LocaleContextStore;
 use Semitexa\Ssr\Application\Handler\PayloadHandler\SsrFallbackHandler;
 use Semitexa\Ssr\Application\Payload\Request\SsrFallbackPayload;
 use Semitexa\Ssr\Application\Service\Async\AsyncResourceSseServer;
@@ -77,7 +78,7 @@ final class SsrFallbackSlotAccessTest extends TestCase
     private const IMPLICIT_PUBLIC_PAGE = 'hug-orders';
     private const IMPLICIT_PROTECTED_PAGE = 'hug-account';
     /** Every class whose static state a test here replaces: put back as it was, timer and lock included. */
-    private const STATEFUL = [DeferredRequestRegistry::class, TimedSlotProvider::class, HugPagePolicyListener::class];
+    private const STATEFUL = [DeferredRequestRegistry::class, TimedSlotProvider::class, HugPagePolicyListener::class, LocaleContextStore::class];
 
     /** @var array<class-string, array<string, mixed>> */
     private array $statics = [];
@@ -219,6 +220,20 @@ final class SsrFallbackSlotAccessTest extends TestCase
         // The same browser after signing out, inside the request's lifetime.
         $this->expectException(AuthenticationRequiredException::class);
         $this->ask(self::PROTECTED_PAGE, 'owner_orders', 'dr_live', $bound);
+    }
+
+    /** The stream of a page at /uk/... was refused, and the fallback's address names no language. */
+    #[Test]
+    public function a_live_requests_slots_are_drawn_in_the_language_of_its_page(): void
+    {
+        DeferredRequestRegistry::store('dr_ukrainian', self::PUBLIC_PAGE, [], [], self::BIND_TOKEN, 'uk');
+        TimedSlotProvider::$look = static fn (): array => ['language' => LocaleContextStore::getLocale()];
+        LocaleContextStore::setSupportedLocales(['en', 'uk']);
+        LocaleContextStore::setLocale('en');
+
+        $this->ask(self::PUBLIC_PAGE, 'open_news', 'dr_ukrainian', [DeferredBindCookie::nameFor('dr_ukrainian') => self::BIND_TOKEN]);
+
+        self::assertSame(['open_news' => ['language' => 'uk']], TimedSlotProvider::$saw);
     }
 
     /** The answer is HTML put together for a query string: no browser may read it as anything else. */

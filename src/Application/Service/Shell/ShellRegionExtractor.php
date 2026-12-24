@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Semitexa\Ssr\Application\Service\Shell;
 
+use Semitexa\Ssr\Application\Service\I18n\PageLanguage;
 use Semitexa\Ssr\Application\Service\Isomorphic\PlaceholderRenderer;
 
 /**
@@ -84,7 +85,7 @@ final class ShellRegionExtractor
     private const LINK_ATTRIBUTES = ['media', 'integrity', 'crossorigin', 'referrerpolicy'];
 
     /** Metas that describe THIS render and so have to follow a swap. */
-    private const PAGE_META = ['semitexa-ui-sse-session', 'semitexa-ui-transport-mode'];
+    private const PAGE_META = ['semitexa-ui-sse-session', 'semitexa-ui-transport-mode', PageLanguage::META];
 
     /**
      * Every region the document marks, keyed by name, in document order.

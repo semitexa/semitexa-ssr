@@ -13,6 +13,7 @@ use Semitexa\Core\Http\Response\ResourceResponse;
 use Semitexa\Core\Log\StaticLoggerBridge;
 use Semitexa\Core\Request;
 use Semitexa\Ssr\Application\Payload\Request\HugEventPayload;
+use Semitexa\Ssr\Application\Service\I18n\PageLanguage;
 use Semitexa\Ssr\Application\Service\Stream\FeedStreamControl;
 use Semitexa\Ssr\Application\Service\UiEvent\HugUploadReceiverInterface;
 use Semitexa\Ssr\Application\Service\UiEvent\InvalidUiEventEnvelopeException;
@@ -163,6 +164,8 @@ final class HugEventHandler implements TypedHandlerInterface
             ]);
         }
 
+        PageLanguage::restore($verifiedClaims[PageLanguage::CLAIM] ?? null);
+
         try {
             $result = $this->dispatcher->dispatch($envelope, $verifiedClaims);
         } catch (Throwable $dispatcherFailure) {
@@ -243,6 +246,7 @@ final class HugEventHandler implements TypedHandlerInterface
         if ($claims === null || ($claims['k'] ?? null) !== 'upload') {
             throw new ValidationException(['upload' => ['Upload context verification failed.']]);
         }
+        PageLanguage::restore($claims[PageLanguage::CLAIM] ?? null);
         if (!$file->isOk()) {
             [$status, $body] = [422, ['status' => 'rejected', 'reason' => 'upload_failed', 'message' => $file->errorMessage()]];
         } else {

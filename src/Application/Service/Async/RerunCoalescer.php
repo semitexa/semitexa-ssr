@@ -46,7 +46,8 @@ use Swoole\Table;
 final class RerunCoalescer
 {
     /**
-     * The complete schema: an integer `pending` counter per stream, and when it was marked. The
+     * The complete schema: an integer `pending` counter per stream, when it was marked, and how many
+     * signals found it marked with no time yet. The
      * absence of any DTO/object column keeps this tier serializable and
      * cross-worker, consistent with the R1 tier-separation invariant.
      *
@@ -55,6 +56,7 @@ final class RerunCoalescer
     private const COLUMNS = [
         'pending' => 8,
         'since' => 8,
+        'undated' => 8,
     ];
 
     /** A stream drains its controls within a second or two; one that took longer is asked again. */
@@ -79,6 +81,7 @@ final class RerunCoalescer
         $table = new Table($maxRows);
         $table->column('pending', Table::TYPE_INT, self::COLUMNS['pending']);
         $table->column('since', Table::TYPE_INT, self::COLUMNS['since']);
+        $table->column('undated', Table::TYPE_INT, self::COLUMNS['undated']);
         $table->create();
 
         return new self($table, $clock);
@@ -113,13 +116,20 @@ final class RerunCoalescer
         if (!is_int($since)) {
             return true; // drained between the two calls: this signal came after it
         }
-        // 0: the signal that made the row is about to write it. Two workers may both renew an old
-        // mark; that is one re-run too many, once.
-        if ($since === 0 || $now - $since >= self::PENDING_SECONDS) {
+        if ($since === 0) {
+            // The signal that made the row is about to write the time, or its worker died before it
+            // could. The two look the same, so the first to find the row so asks in its place.
             $this->table->set($key, ['since' => $now]);
-        }
 
-        return $since !== 0 && $now - $since >= self::PENDING_SECONDS;
+            return (int) @$this->table->incr($key, 'undated', 1) === 1;
+        }
+        if ($now - $since < self::PENDING_SECONDS) {
+            return false;
+        }
+        // Two workers may both renew an old mark; that is one re-run too many, once.
+        $this->table->set($key, ['since' => $now]);
+
+        return true;
     }
 
     /**

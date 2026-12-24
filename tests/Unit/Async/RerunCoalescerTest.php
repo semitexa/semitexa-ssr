@@ -32,10 +32,26 @@ final class RerunCoalescerTest extends TestCase
     {
         $coalescer = RerunCoalescer::create(64, fn (): int => $this->now);
         $coalescer->requestRerun('str_a');
-        $this->now += RerunCoalescer::PENDING_SECONDS + 5;
+        $this->now += 5;
+        self::assertSame(false, $coalescer->requestRerun('str_a'), 'still believed');
         $coalescer->clearPending('str_a');
 
         self::assertSame([true, false], [$coalescer->requestRerun('str_a'), $coalescer->requestRerun('str_a')]);
+    }
+
+    /** A worker can die between making the mark and dating it: its control was never sent. */
+    #[Test]
+    public function a_mark_left_with_no_time_is_asked_again_by_the_next_signal_once(): void
+    {
+        $coalescer = RerunCoalescer::create(64, fn (): int => $this->now);
+        $table = (new \ReflectionProperty($coalescer, 'table'))->getValue($coalescer);
+        self::assertInstanceOf(\Swoole\Table::class, $table);
+        $table->incr('str_a', 'pending', 1);
+
+        self::assertSame(
+            [true, false, false],
+            [$coalescer->requestRerun('str_a'), $coalescer->requestRerun('str_a'), $coalescer->requestRerun('str_a')],
+        );
     }
 
     /** Without a row for the mark the signals do not collapse, and the stream still hears of the change. */

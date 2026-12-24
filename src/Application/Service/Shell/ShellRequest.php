@@ -9,10 +9,10 @@ use Semitexa\Core\Lifecycle\CurrentRequestStore;
 /**
  * Is the client asking for this page without its chrome?
  *
- * ONE HEADER, and it is the whole protocol. A request that carries it gets the
- * page's per-page regions and nothing else; a request that does not gets
- * exactly the document it always got — same route, same handler, same
- * template. That is not a nicety: a direct hit, a bookmark, a crawler and a
+ * ONE HEADER, and it is the whole protocol. A request that carries it, from
+ * {@see TELLS_RELEASES_APART} up, gets the page's per-page regions and nothing
+ * else; a request that does not gets exactly the document it always got — same
+ * route, same handler, same template. That is not a nicety: a direct hit, a bookmark, a crawler and a
  * visitor with no JavaScript must all still work, and the only way to
  * guarantee that is for the document to stay the whole truth and the fragment
  * to be derived from it.
@@ -40,6 +40,15 @@ final class ShellRequest
 
     public const VARY_HEADER = 'Vary';
 
+    /**
+     * What the client has to be for a page in parts. The regions arrive in a tab that keeps the
+     * modules it was opened with, so after a release the page's new scripts would run on the old
+     * core and its components stay empty. From 2 on the client compares the versions the answer
+     * names with those it runs, and loads the page whole when they differ. 1 is what a tab opened
+     * before that sends: it cannot, so it gets the document, which it hands to the browser.
+     */
+    private const int TELLS_RELEASES_APART = 2;
+
     /** Overrides the header lookup. Null means "ask the request". */
     private static ?bool $forced = null;
 
@@ -55,9 +64,9 @@ final class ShellRequest
             return false;
         }
 
-        $value = $request->getHeader(self::HEADER);
+        $value = trim($request->getHeader(self::HEADER) ?? '');
 
-        return $value !== null && trim($value) !== '' && trim($value) !== '0';
+        return ctype_digit($value) && (int) $value >= self::TELLS_RELEASES_APART;
     }
 
     /**

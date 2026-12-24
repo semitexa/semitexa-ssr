@@ -10,7 +10,13 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 ### Added
 - `bin/semitexa lint:components` also compiles every template of every module, without rendering a page: syntax, filters, functions, and the templates it extends, uses, includes or takes a block or the source of; a theme's own versions under `src/theme` too. Each problem in `--json` has a `message`.
 
+### Changed
+- A server holds far less memory before its first visitor: the shared tables of live streams get the rows it can use, not 8192 each. With Redis configured and one worker they take 45 MB instead of 158 MB, and 10 MB with `SSE_MAX_CONN_GLOBAL=50`. `SWOOLE_SSE_DELIVER_TABLE_SIZE`, when set, still sizes all of them.
+- `SSR_DEFERRED_REQUEST_ROWS` (default 4096, about 20 MB) sizes the table of pages whose deferred blocks are on their way.
+
 ### Fixed
+- Frames kept for sessions that never came back filled their shared table for good, and every later one was refused until a restart; when it is full, those older than ten minutes are dropped.
+- A live subscription that found no room in the shared table opened without updates and said nothing; the log now names it and the setting to raise.
 - A live stream whose session id is all digits could end the worker process when its lock was held up as it closed, or fail the sweep of abandoned subscriptions.
 
 ## 2026.12.22.1750 — 2026-12-22

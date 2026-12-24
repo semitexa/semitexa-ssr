@@ -66,7 +66,7 @@ final class SseConnectionLimiter
     public const DENIED_PER_IP = 'SSE connection cap reached for your IP.';
 
     private const DEFAULT_MAX_CONN_PER_IP = 5;
-    private const DEFAULT_MAX_CONN_GLOBAL = 500;
+    public const DEFAULT_MAX_CONN_GLOBAL = 500;
 
     /**
      * With a server-wide cap in force, one worker may hold this many times

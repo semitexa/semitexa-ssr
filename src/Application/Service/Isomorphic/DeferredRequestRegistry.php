@@ -21,7 +21,6 @@ final class DeferredRequestRegistry
 
     private const TTL_SECONDS = 120;
     private const GC_INTERVAL_SECONDS = 60;
-    private const MAX_ENTRIES = 4096;
 
     /**
      * Creates and returns a shared Swoole Table for cross-worker use.
@@ -116,7 +115,7 @@ final class DeferredRequestRegistry
 
     public static function createSharedTable(IsomorphicConfig $config): Table
     {
-        $table = new Table(self::MAX_ENTRIES);
+        $table = new Table($config->deferredRequestRows);
         $table->column('page_handle', Table::TYPE_STRING, 128);
         $table->column('page_context', Table::TYPE_STRING, $config->deferredContextSize);
         $table->column('bind_token', Table::TYPE_STRING, 64);

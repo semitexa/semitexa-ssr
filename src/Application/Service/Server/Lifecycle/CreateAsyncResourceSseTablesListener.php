@@ -10,6 +10,7 @@ use Semitexa\Core\Server\Lifecycle\ServerLifecycleListenerInterface;
 use Semitexa\Core\Server\Lifecycle\ServerLifecyclePhase;
 use Semitexa\Ssr\Application\Service\Async\SseConnectionGauge;
 use Semitexa\Ssr\Application\Service\Async\SseOrder;
+use Semitexa\Ssr\Application\Service\Async\SseTableRows;
 use Swoole\Atomic\Long;
 use Swoole\Lock;
 use Swoole\Table;
@@ -42,13 +43,14 @@ final class CreateAsyncResourceSseTablesListener implements ServerLifecycleListe
         SseOrder::share(new Long(0));
         $sessionWorkerTable->create();
 
-        $deliverTable = new Table($env->swooleSseDeliverTableSize);
+        $frames = SseTableRows::fromEnvironment($env)->frames;
+        $deliverTable = new Table($frames);
         $deliverTable->column('session_id', Table::TYPE_STRING, self::TABLE_COLUMN_SESSION_ID_MAX_LENGTH);
         $deliverTable->column('worker_id', Table::TYPE_INT, self::TABLE_COLUMN_INT_SIZE);
         $deliverTable->column('payload', Table::TYPE_STRING, $env->swooleSsePayloadMaxBytes);
         $deliverTable->create();
 
-        $pendingDeliverTable = new Table($env->swooleSseDeliverTableSize);
+        $pendingDeliverTable = new Table($frames);
         $pendingDeliverTable->column('session_id', Table::TYPE_STRING, self::TABLE_COLUMN_SESSION_ID_MAX_LENGTH);
         $pendingDeliverTable->column('payload', Table::TYPE_STRING, $env->swooleSsePayloadMaxBytes);
         $pendingDeliverTable->create();

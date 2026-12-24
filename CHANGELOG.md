@@ -5,7 +5,7 @@ Changes to `semitexa/ssr` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
-## Unreleased
+## 2026.12.24.0813 — 2026-12-24
 
 ### Added
 - `bin/semitexa lint:components` also compiles every template of every module, without rendering a page: syntax, filters, functions, and the templates it extends, uses, includes or takes a block or the source of; a theme's own versions under `src/theme` too. Each problem in `--json` has a `message`.

@@ -37,24 +37,21 @@ use Swoole\Http\Server;
  */
 final class PageLanguageTest extends TestCase
 {
-    /** @var array{string|false, mixed} the process's own and that of $_ENV: one may be there without the other */
-    private array $secret = [false, null];
+    private string|false $secret = false;
+
+    /** @var array<mixed> */
+    private array $env = [];
 
     protected function setUp(): void
     {
-        $this->secret = [getenv('APP_SECRET'), $_ENV['APP_SECRET'] ?? null];
+        [$this->secret, $this->env] = [getenv('APP_SECRET'), $_ENV];
         putenv('APP_SECRET=' . ($_ENV['APP_SECRET'] = 'a-secret-of-this-test'));
     }
 
     protected function tearDown(): void
     {
-        [$ofProcess, $ofEnv] = $this->secret;
-        putenv($ofProcess === false ? 'APP_SECRET' : 'APP_SECRET=' . $ofProcess);
-        if ($ofEnv === null) {
-            unset($_ENV['APP_SECRET']);
-        } else {
-            $_ENV['APP_SECRET'] = $ofEnv;
-        }
+        putenv($this->secret === false ? 'APP_SECRET' : 'APP_SECRET=' . $this->secret);
+        $_ENV = $this->env;
     }
 
     #[Test]

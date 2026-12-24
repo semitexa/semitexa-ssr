@@ -36,6 +36,9 @@ use Semitexa\Ssr\Domain\Model\SubscriptionRecord;
  */
 final class SseControlRouter
 {
+    /** A page asks for one per grid, widget or live block; the rows are shared by every visitor of the server. */
+    public const int DEFAULT_MAX_SUBSCRIPTIONS = 64;
+
     public function __construct(
         private readonly SseRuntime $runtime,
         private readonly SseFrameFactory $frames,
@@ -257,6 +260,17 @@ final class SseControlRouter
             $this->refuseForeign($sessionId, $streamingId, SseControlFrame::SUBSCRIBE);
 
             return $this->deny($response, $streamingId, 'subscribe_denied', UiSseEventType::UiError->value);
+        }
+
+        $most = SseEnv::int('SSE_MAX_SUBSCRIPTIONS_PER_CONNECTION', self::DEFAULT_MAX_SUBSCRIPTIONS);
+        $held = SubscriptionDtoRegistry::streamingIdsOf($sessionId);
+        if ($most > 0 && count($held) >= $most && !in_array($streamingId, $held, true)) {
+            StaticLoggerBridge::warning('ssr', 'A connection asked for more live subscriptions than SSE_MAX_SUBSCRIPTIONS_PER_CONNECTION allows', [
+                'session_id' => $sessionId,
+                'allowed' => $most,
+            ]);
+
+            return $this->deny($response, $streamingId, 'subscribe_limit', UiSseEventType::UiError->value);
         }
 
         // A subscription admitted on HUG carries the tenant its request resolved;

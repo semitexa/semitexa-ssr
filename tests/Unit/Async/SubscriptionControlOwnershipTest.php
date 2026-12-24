@@ -295,6 +295,36 @@ final class SubscriptionControlOwnershipTest extends TestCase
         }
     }
 
+    /** The rows are every visitor's: one connection must not take them all. */
+    #[Test]
+    public function a_connection_at_its_limit_gets_no_other_subscription_and_may_renew_its_own(): void
+    {
+        $before = getenv('SSE_MAX_SUBSCRIPTIONS_PER_CONNECTION');
+        $ask = function (string $id): string {
+            $this->forget();
+            $this->router->handle(self::B, self::B_SOCKET, $this->subscribeFrame($id));
+
+            return implode('', array_column($this->written(), 1));
+        };
+        $first = 'sse_' . str_repeat('1', 32);
+        $second = 'sse_' . str_repeat('2', 32);
+        try {
+            putenv('SSE_MAX_SUBSCRIPTIONS_PER_CONNECTION=1');
+            self::assertStringContainsString('"owner":"' . self::B . '"', $ask($first));
+            self::assertStringContainsString('subscribe_limit', $ask($second));
+            self::assertSame([null, 1], [$this->table->get($second), $this->factoryCalls], 'only the first was built, and the second is not held');
+            self::assertStringContainsString('"owner":"' . self::B . '"', $ask($first), 'the one it has is renewed');
+
+            $this->router->handle(self::B, self::B_SOCKET, SseControlFrame::unsubscribe($first));
+            self::assertStringContainsString('"owner":"' . self::B . '"', $ask($second), 'one ended makes room');
+
+            putenv('SSE_MAX_SUBSCRIPTIONS_PER_CONNECTION=0');
+            self::assertStringContainsString('"owner":"' . self::B . '"', $ask($first), '0 is no limit');
+        } finally {
+            putenv($before === false ? 'SSE_MAX_SUBSCRIPTIONS_PER_CONNECTION' : 'SSE_MAX_SUBSCRIPTIONS_PER_CONNECTION=' . $before);
+        }
+    }
+
     #[Test]
     public function an_id_subscribed_while_the_first_frame_was_being_built_is_not_taken(): void
     {

@@ -32,7 +32,7 @@ final class DeferredInlineWarning
             self::$warned = [];
         }
         self::$warned[$handle] = true;
-        StaticLoggerBridge::warning('ssr', 'Deferred content rendered inline: the request cannot be stored for deferred rendering (page context over SSR_DEFERRED_CONTEXT_SIZE or nested past 32 levels, request snapshot over SSR_REQUEST_SNAPSHOT_SIZE, or a value JSON cannot encode). Said once per page and worker.', ['handle' => $handle]);
+        StaticLoggerBridge::warning('ssr', 'Deferred content rendered inline: the request cannot be stored for deferred rendering (page context over SSR_DEFERRED_CONTEXT_SIZE or nested past 32 levels, request snapshot over SSR_REQUEST_SNAPSHOT_SIZE, a value JSON cannot encode, or as many pages on their way as SSR_DEFERRED_REQUEST_ROWS has room for). Said once per page and worker.', ['handle' => $handle]);
     }
 
     /** For tests: forget what this worker has said. */

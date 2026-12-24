@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Semitexa\Ssr\Configuration;
 
 use Semitexa\Core\Environment;
+use Semitexa\Ssr\Application\Service\Async\SseEnv;
 
 readonly class IsomorphicConfig
 {
@@ -17,6 +18,8 @@ readonly class IsomorphicConfig
     public string $templateAssetsPath;
     public int $deferredContextSize;
     public int $requestSnapshotSize;
+    /** Pages whose deferred blocks may be on their way at once; every row costs a page of memory from the start. */
+    public int $deferredRequestRows;
 
     /**
      * @param string $templateAssetsPath Project-relative public asset directory, e.g. public/assets/ssr/tpl
@@ -31,6 +34,7 @@ readonly class IsomorphicConfig
         string $templateAssetsPath = 'public/assets/ssr/tpl',
         int $deferredContextSize = 32768,
         int $requestSnapshotSize = 4096,
+        int $deferredRequestRows = 4096,
     ) {
         $this->enabled = $enabled;
         $this->crawlerFullRender = $crawlerFullRender;
@@ -41,6 +45,7 @@ readonly class IsomorphicConfig
         $this->templateAssetsPath = self::normalizeTemplateAssetsPath($templateAssetsPath);
         $this->deferredContextSize = $deferredContextSize;
         $this->requestSnapshotSize = $requestSnapshotSize;
+        $this->deferredRequestRows = max(256, $deferredRequestRows);
     }
 
     public static function fromEnvironment(): self
@@ -55,6 +60,7 @@ readonly class IsomorphicConfig
             templateAssetsPath: Environment::getEnvValue('SSR_TEMPLATE_ASSETS_PATH', 'public/assets/ssr/tpl'),
             deferredContextSize: (int) Environment::getEnvValue('SSR_DEFERRED_CONTEXT_SIZE', '32768'),
             requestSnapshotSize: (int) Environment::getEnvValue('SSR_REQUEST_SNAPSHOT_SIZE', '4096'),
+            deferredRequestRows: SseEnv::parse((string) Environment::getEnvValue('SSR_DEFERRED_REQUEST_ROWS', ''), 4096),
         );
     }
 

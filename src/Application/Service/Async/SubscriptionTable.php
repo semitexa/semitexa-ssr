@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Semitexa\Ssr\Application\Service\Async;
 
+use Semitexa\Core\Log\StaticLoggerBridge;
 use Semitexa\Core\Support\Row;
 use Semitexa\Ssr\Domain\Model\SubscriptionRecord;
 use Swoole\Table;
@@ -117,7 +118,7 @@ final class SubscriptionTable
      */
     public function insert(SubscriptionRecord $record): void
     {
-        $this->table->set($this->key($record->streamingId), [
+        $held = @$this->table->set($this->key($record->streamingId), [
             'streaming_id' => $record->streamingId,
             'session_id' => $record->sessionId,
             'tenant_id' => $record->tenantId,
@@ -128,6 +129,12 @@ final class SubscriptionTable
             self::CONNECTED_AT_COLUMN => time(),
             self::SUBSCRIBED_SEQ_COLUMN => SseOrder::next(),
         ]);
+        if (!$held) {
+            StaticLoggerBridge::warning('ssr', 'The table of live subscriptions is full: this one gets no updates. Raise SWOOLE_SSE_DELIVER_TABLE_SIZE.', [
+                'streaming_id' => $record->streamingId,
+                'rows' => $this->table->getSize(),
+            ]);
+        }
     }
 
     public function get(string $streamingId): ?SubscriptionRecord

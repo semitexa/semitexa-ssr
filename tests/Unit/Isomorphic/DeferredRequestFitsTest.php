@@ -14,6 +14,7 @@ use Swoole\Coroutine;
 use Swoole\Http\Request as SwooleRequest;
 use Swoole\Http\Response as SwooleResponse;
 use Swoole\Http\Server;
+use Semitexa\Ssr\Configuration\IsomorphicConfig;
 
 /**
  * A deferred request that cannot be stored is rendered inline, not answered
@@ -40,6 +41,29 @@ final class DeferredRequestFitsTest extends TestCase
         foreach ($this->saved as $name => $size) {
             (new ReflectionProperty(DeferredRequestRegistry::class, $name))->setValue(null, $size);
         }
+    }
+
+    /** store() throws when the table refuses the row, and the visitor got an error page. */
+    #[Test]
+    public function no_request_fits_a_table_that_is_nearly_full(): void
+    {
+        $property = new ReflectionProperty(DeferredRequestRegistry::class, 'table');
+        $before = $property->getValue();
+        $table = DeferredRequestRegistry::createSharedTable(new IsomorphicConfig(deferredRequestRows: 256));
+        DeferredRequestRegistry::setTable($table);
+        try {
+            $stored = 0;
+            while ($stored < 1_000 && DeferredRequestRegistry::fits(['page' => ['iri' => '/shop']], [])) {
+                DeferredRequestRegistry::store('dr_' . $stored++, 'shop', [], [], 'token');
+            }
+            $table->del('dr_0');
+            $again = DeferredRequestRegistry::fits(['page' => ['iri' => '/shop']], []);
+        } finally {
+            $property->setValue(null, $before);
+        }
+
+        self::assertSame(154, $stored, '60% of 256 rows, and none of them was refused');
+        self::assertTrue($again, 'a page that was delivered makes room');
     }
 
     #[Test]

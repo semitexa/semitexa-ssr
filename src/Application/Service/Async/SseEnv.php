@@ -32,7 +32,14 @@ final class SseEnv
     public static function int(string $key, int $default): int
     {
         $rawValue = \getenv($key);
-        $raw = trim($rawValue === false ? '' : (string) $rawValue);
+
+        return self::parse($rawValue === false ? '' : (string) $rawValue, $default);
+    }
+
+    /** The same reading of a value from elsewhere: before the workers start, `.env` is not in getenv() yet. */
+    public static function parse(string $raw, int $default): int
+    {
+        $raw = trim($raw);
         if ($raw === '') {
             return $default;
         }

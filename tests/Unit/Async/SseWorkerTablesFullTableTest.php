@@ -93,6 +93,29 @@ final class SseWorkerTablesFullTableTest extends TestCase
         self::assertSame($queued, $pending->count());
     }
 
+    /** Sessions that never came back kept their frames, and a table they had filled refused everyone until a restart. */
+    #[Test]
+    public function a_full_pending_table_drops_the_frames_nobody_came_for(): void
+    {
+        $pending = self::table(['session_id' => 32, 'payload' => 64]);
+        $recent = 'p_' . sprintf('%08x', time() - 60) . '00000.1';
+        self::assertTrue($pending->set($recent, ['session_id' => 'sse_soon', 'payload' => '{"n":1}']));
+        // Swoole refuses one key and still takes the next, so the table is full only once hundreds were tried.
+        $stored = 0;
+        for ($i = 0; $i < 5_000; $i++) {
+            $stored += (int) @$pending->set('p_' . sprintf('%08x', time() - 3600) . sprintf('%05x', $i) . '.1', ['session_id' => 'sse_gone', 'payload' => '{}']);
+        }
+        self::assertGreaterThan(20, $stored);
+        self::assertSame($stored + 1, $pending->count());
+        $tables = $this->tables(self::table(['session_id' => 32, 'worker_id' => 0, 'payload' => 64]), $pending);
+
+        self::assertTrue($tables->queuePending('sse_new', ['n' => 2]));
+        self::assertFalse($tables->pendingWasFull());
+        self::assertSame([], $tables->takePendingFor('sse_gone'));
+        self::assertSame(['{"n":1}'], $tables->takePendingFor('sse_soon'), 'a session may still come for this one');
+        self::assertSame(['{"n":2}'], $tables->takePendingFor('sse_new'));
+    }
+
     /**
      * CodeRabbit, ssr#223: a frame the full pending table refused went to the
      * session's buffer, which a reconnect replays before the pending rows, so

@@ -56,6 +56,11 @@ final class SseWorkerTables
 
     private const LOCK_WAIT_SECONDS = 0.1;
 
+    /** A session that connects later than this renders its page anew. */
+    private const PENDING_KEPT_SECONDS = 600;
+
+    private int $pendingSweptAt = 0;
+
     /** Releases a lock timeout deferred, kept per worker; past this the oldest stays stale. */
     private const MAX_DEFERRED_RELEASES = 1024;
 
@@ -394,10 +399,12 @@ final class SseWorkerTables
             return false;
         }
 
-        if (!@$this->pending->set(uniqid('p_', true), [
-            'session_id' => $sessionId,
-            'payload' => $payload,
-        ])) {
+        $row = ['session_id' => $sessionId, 'payload' => $payload];
+        $held = @$this->pending->set(uniqid('p_', true), $row);
+        if (!$held && $this->forgetOldPending()) {
+            $held = @$this->pending->set(uniqid('p_', true), $row);
+        }
+        if (!$held) {
             $this->saidFull('pending');
             // After the log, which may yield: set last, nothing runs before deliver() reads it.
             $this->pendingWasFull = true;
@@ -406,6 +413,33 @@ final class SseWorkerTables
         }
 
         return true;
+    }
+
+    /**
+     * Drops the frames of sessions that never came back: only a connection of the same session took
+     * them, so they gathered until the table was full for good. A key is a uniqid(), which begins with
+     * the second it was made. At most once a second: a full table refuses thousands of frames.
+     *
+     * @return bool whether any row was freed
+     */
+    private function forgetOldPending(): bool
+    {
+        $now = time();
+        if ($this->pending === null || $now === $this->pendingSweptAt) {
+            return false;
+        }
+        $this->pendingSweptAt = $now;
+        $old = [];
+        foreach ($this->pending as $key => $row) {
+            if (is_string($key) && hexdec(substr($key, 2, 8)) < $now - self::PENDING_KEPT_SECONDS) {
+                $old[] = $key;
+            }
+        }
+        foreach ($old as $key) {
+            $this->pending->del($key);
+        }
+
+        return $old !== [];
     }
 
     /**

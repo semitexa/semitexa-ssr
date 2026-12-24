@@ -9,6 +9,7 @@ use Semitexa\Core\Server\Lifecycle\ServerLifecycleContext;
 use Semitexa\Core\Server\Lifecycle\ServerLifecycleListenerInterface;
 use Semitexa\Core\Server\Lifecycle\ServerLifecyclePhase;
 use Semitexa\Ssr\Application\Service\Async\RerunCoalescer;
+use Semitexa\Ssr\Application\Service\Async\SseTableRows;
 use Semitexa\Ssr\Application\Service\Async\SubscriptionTable;
 use Semitexa\Ssr\Application\Service\Async\ViewChangeCoalescer;
 use Swoole\Table;
@@ -43,9 +44,8 @@ final class CreateTrackRTablesListener implements ServerLifecycleListenerInterfa
             return;
         }
 
-        // One subscription row + at most one pending-rerun counter per live stream,
-        // so the deliver-table capacity is the right upper bound for both.
-        $maxRows = $context->environment->swooleSseDeliverTableSize;
+        // One subscription row and at most one pending-rerun counter per live stream.
+        $maxRows = SseTableRows::fromEnvironment($context->environment)->streams;
 
         $context->bootstrapState->set(
             SsrBootstrapStateKey::TRACK_R_SHARED_TABLES,

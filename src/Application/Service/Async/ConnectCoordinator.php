@@ -81,6 +81,7 @@ final class ConnectCoordinator
     public function onConnect(SubscriptionRecord $record, ReRunContext $context): void
     {
         // Tier 1 (cross-worker, serialized): the routable, identity-free row.
+        // Refused for want of room (and logged), it gets no updates; what the person asks of it still works.
         $this->subscriptions->insert($record);
 
         // Tier 2 (worker-local, owning worker): the live re-run state. This is the
@@ -192,6 +193,17 @@ final class ConnectCoordinator
             $reaped[] = $streamingId;
         }
 
+        // Those the full table refused have no row, only their live state here. Where a newer
+        // connection holds the session they may be its own, and go when that one closes.
+        if ($before === null && ($currentCutoff === null || $currentCutoff() === null)) {
+            foreach (SubscriptionDtoRegistry::streamingIdsOf($sessionId) as $streamingId) {
+                if ($this->subscriptions->get($streamingId) === null) {
+                    $this->onDisconnect($streamingId);
+                    $reaped[] = $streamingId;
+                }
+            }
+        }
+
         return $reaped;
     }
 
@@ -210,6 +222,12 @@ final class ConnectCoordinator
             if ($record->sessionId === $sessionId && $record->subscribedSeq >= $since && SubscriptionDtoRegistry::has($record->streamingId)) {
                 SubscriptionDtoRegistry::remove($record->streamingId);
                 $released[] = $record->streamingId;
+            }
+        }
+        foreach (SubscriptionDtoRegistry::streamingIdsOf($sessionId) as $streamingId) {
+            if ($this->subscriptions->get($streamingId) === null) { // the full table refused it
+                SubscriptionDtoRegistry::remove($streamingId);
+                $released[] = $streamingId;
             }
         }
 

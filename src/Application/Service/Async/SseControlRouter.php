@@ -37,7 +37,7 @@ use Semitexa\Ssr\Domain\Model\SubscriptionRecord;
 final class SseControlRouter
 {
     /** A page asks for one per grid, widget or live block; the rows are shared by every visitor of the server. */
-    public const int DEFAULT_MAX_SUBSCRIPTIONS = 64;
+    public const int DEFAULT_MAX_SUBSCRIPTIONS = 128;
 
     public function __construct(
         private readonly SseRuntime $runtime,

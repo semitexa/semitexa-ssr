@@ -83,6 +83,19 @@ final class ThemeTemplatesTest extends TestCase
     }
 
     #[Test]
+    public function a_module_directory_that_cannot_be_listed_is_named(): void
+    {
+        $module = "{$this->root}/src/theme/night/blog";
+        chmod($module, 0);
+        try {
+            // Root lists it all the same, and then nothing is missed.
+            self::assertSame(is_readable($module) ? [] : [$module], (new ThemeTemplates($this->root))->unreadable());
+        } finally {
+            chmod($module, 0o777);
+        }
+    }
+
+    #[Test]
     public function a_project_without_themes_has_none(): void
     {
         self::assertSame([], (new ThemeTemplates($this->root . '/src'))->themes());

@@ -26,9 +26,8 @@ final class ThemeTemplates
         foreach (is_dir($themes) ? $this->directories($themes) : [] as $theme) {
             $this->own[$theme] = [];
             foreach ($this->directories("{$themes}/{$theme}") as $module) {
-                $templates = "{$themes}/{$theme}/{$module}/templates";
-                if (is_dir($templates)) {
-                    $this->own[$theme][$templates] = $module;
+                if (in_array('templates', $this->directories("{$themes}/{$theme}/{$module}"), true)) {
+                    $this->own[$theme]["{$themes}/{$theme}/{$module}/templates"] = $module;
                 }
             }
         }

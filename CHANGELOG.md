@@ -5,7 +5,7 @@ Changes to `semitexa/ssr` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
-## Unreleased
+## 2026.12.25.0702 — 2026-12-25
 
 ### Fixed
 - A tab left open over a release showed pages without their components. In the app shell a click fetches the next page in parts, and the page's new scripts then ran on the core of the release the tab was opened with. Such a tab now loads the next page whole.

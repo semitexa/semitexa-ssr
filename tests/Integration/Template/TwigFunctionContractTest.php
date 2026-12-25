@@ -169,6 +169,11 @@ final class TwigFunctionContractTest extends TestCase
             'Semitexa\\Os\\Application\\Service\\OsThemeTwigExtension' => [
                 'os_theme_head',
             ],
+            // semitexa/os: how the window a page stands in behaves, for layouts/window.html.twig
+            // (tk-os-window-holds-a-data-grid).
+            'Semitexa\\Os\\Application\\Service\\OsWindowTwigExtension' => [
+                'os_window',
+            ],
             'Semitexa\\Demo\\Application\\Service\\Twig\\CodeHighlightTwigExtension' => [
                 'highlight_php',
                 'highlight_php_lines',

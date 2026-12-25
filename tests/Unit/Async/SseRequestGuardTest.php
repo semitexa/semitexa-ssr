@@ -52,10 +52,15 @@ final class SseRequestGuardTest extends TestCase
             'the local dev case — host:port must compare equal',
         ];
 
-        yield 'one of two origins' => [
-            ['host' => 'app.test', 'origin' => ['https://app.test', 'https://evil.test'], 'referer' => 'https://app.test/dashboard'],
+        yield 'two origins, ours the first' => [
+            ['host' => 'app.test', 'origin' => ['https://app.test/', 'https://evil.test'], 'referer' => 'https://app.test/dashboard'],
             false,
-            'Swoole gives a header that came twice as a list; it is not a missing one',
+            'Swoole gives a header that came twice as a list; it is not a missing one, nor its first line',
+        ];
+        yield 'two referers, ours the first' => [
+            ['host' => 'app.test', 'origin' => 'https://app.test', 'referer' => ['https://app.test/dashboard', 'https://evil.test/']],
+            false,
+            'the page that asks is one page',
         ];
 
         yield 'header case is irrelevant' => [
@@ -250,7 +255,7 @@ final class SseRequestGuardTest extends TestCase
     }
 
     /**
-     * @param array<string, string> $headers
+     * @param array<string, string|list<string>> $headers
      */
     private static function request(array $headers): Request
     {

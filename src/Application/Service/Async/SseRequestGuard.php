@@ -55,7 +55,8 @@ final class SseRequestGuard
      */
     public function isSameOriginRequest(Request $request): bool
     {
-        $header = array_change_key_case(RequestFactory::headers($request->header));
+        $lines = array_change_key_case(is_array($request->header) ? $request->header : []);
+        $header = RequestFactory::headers($lines);
         $host = trim($header['host'] ?? '');
         if ($host === '') {
             return false;
@@ -63,6 +64,10 @@ final class SseRequestGuard
 
         $matched = false;
         foreach (['origin', 'referer'] as $headerName) {
+            // One that came twice is a list. Joined, the first of the two would be read: whose page asks nobody can say.
+            if (is_array($lines[$headerName] ?? null)) {
+                return false;
+            }
             $value = trim($header[$headerName] ?? '');
             if ($value === '') {
                 continue;

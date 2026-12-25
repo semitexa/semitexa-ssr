@@ -507,6 +507,20 @@ final class AnAnswerThatComesWhileAStreamClosesTest extends TestCase
         self::assertNull($this->elsewhere->supersededAt(self::SESSION, $new));
     }
 
+    /** What was parked while Redis was away stays in its table: handed over through Redis it would come after what is newer. */
+    #[Test]
+    public function a_connection_that_was_replaced_leaves_each_frame_in_its_store(): void
+    {
+        $this->tables->queuePending(self::SESSION, self::EARLIER);
+        $this->queue->push(self::SESSION, [self::ANSWER]);
+        $new = $this->createStub(Response::class);
+        $this->whileItOpens = fn (): bool => $this->elsewhere->recordOwnership(self::SESSION, $new);
+
+        self::assertSame([], $this->drain());
+        self::assertSame([self::json(self::ANSWER)], $this->queue->frames[self::SESSION]);
+        self::assertSame([self::json(self::EARLIER)], $this->elsewhere->takeWaitingFor(self::SESSION));
+    }
+
     /** @return iterable<string, array{array<string, string>, list<string>}> */
     public static function drains(): iterable
     {
@@ -539,6 +553,114 @@ final class AnAnswerThatComesWhileAStreamClosesTest extends TestCase
 
         self::assertSame([...$before, self::json(self::EARLIER)], $written);
         self::assertSame([self::json(self::ANSWER)], $this->queue->frames[self::SESSION]);
+        self::assertSame(count($before) + 1, $this->queue->pops, 'taken and put back, it could come after the one behind it');
+    }
+
+    /** @return iterable<string, array{string, list<string>, list<string>}> */
+    public static function connections(): iterable
+    {
+        yield 'a drain' => ['drain', [self::CONNECTED], [self::CLOSE]];
+        yield 'a held stream' => ['live', [self::CONNECTED_LIVE], []];
+    }
+
+    /**
+     * The page is back on the same worker, and both its streams are on one queue.
+     *
+     * @param list<string> $first
+     * @param list<string> $last
+     */
+    #[Test]
+    #[DataProvider('connections')]
+    public function a_stream_replaced_on_its_own_worker_leaves_the_rest_of_the_queue_to_the_new_one(string $mode, array $first, array $last): void
+    {
+        $new = $this->createStub(Response::class);
+        $written = $this->connect(['mode' => $mode], function (string $written) use ($first, $new): bool {
+            if ([$written] === $first) {
+                AsyncResourceSseServer::deliver(self::SESSION, self::EARLIER);
+                AsyncResourceSseServer::deliver(self::SESSION, self::ANSWER);
+            } elseif ($written === self::json(self::EARLIER)) {
+                $this->registry->open(self::SESSION, $new, '', '');
+                $this->tables->recordOwnership(self::SESSION, $new);
+            }
+
+            return true;
+        });
+
+        self::assertSame([...$first, self::json(self::EARLIER), ...$last], $written);
+        self::assertSame([self::ANSWER], $this->registry->queued(self::SESSION));
+    }
+
+    /**
+     * The page is back on another worker, and has found the rows of the old one.
+     *
+     * @param list<string> $first
+     * @param list<string> $last
+     */
+    #[Test]
+    #[DataProvider('connections')]
+    public function without_redis_a_stream_replaced_between_two_rows_leaves_the_second_to_the_new_one(string $mode, array $first, array $last): void
+    {
+        $this->queue->stores = false;
+        $new = $this->createStub(Response::class);
+        $found = [];
+        $written = $this->connect(['mode' => $mode], function (string $written) use ($first, $new, &$found): bool {
+            if ([$written] === $first) {
+                $this->elsewhere->queueForWorker(self::SESSION, 0, self::EARLIER);
+                $this->elsewhere->queueForWorker(self::SESSION, 0, self::ANSWER);
+            } elseif ($written === self::json(self::EARLIER)) {
+                $this->elsewhere->recordOwnership(self::SESSION, $new);
+                $found = $this->elsewhere->takeWaitingFor(self::SESSION);
+            }
+
+            return true;
+        });
+
+        self::assertSame([...$first, self::json(self::EARLIER), ...$last], $written);
+        self::assertContains(self::json(self::ANSWER), $found);
+    }
+
+    /** The page is back while the old stream still writes what had waited for it. */
+    #[Test]
+    public function without_redis_a_stream_replaced_in_its_backlog_leaves_the_rest_to_the_new_one(): void
+    {
+        $this->queue->stores = false;
+        AsyncResourceSseServer::deliver(self::SESSION, self::EARLIER);
+        AsyncResourceSseServer::deliver(self::SESSION, self::ANSWER);
+        $new = $this->createStub(Response::class);
+        $written = $this->drain(function () use ($new): bool {
+            $this->elsewhere->recordOwnership(self::SESSION, $new);
+
+            return true;
+        });
+
+        self::assertSame([self::json(self::EARLIER)], $written);
+        self::assertSame([self::json(self::ANSWER)], array_column($this->elsewhere->readDeliveriesFor(1, self::SESSION), 'payload'));
+    }
+
+    /** @return iterable<string, array{array<string, mixed>}> */
+    public static function asked(): iterable
+    {
+        yield 'a frame' => [self::EARLIER];
+        yield 'what is asked of the stream' => [self::LOST];
+    }
+
+    /**
+     * The page is back while Redis was giving the old stream a frame.
+     *
+     * @param array<string, mixed> $frame
+     */
+    #[Test]
+    #[DataProvider('asked')]
+    public function what_redis_gave_to_a_stream_replaced_meanwhile_goes_back(array $frame): void
+    {
+        $this->queue->push(self::SESSION, [$frame, self::ANSWER]);
+        $new = $this->createStub(Response::class);
+        $this->queue->duringPop = function () use ($new): void {
+            $this->elsewhere->recordOwnership(self::SESSION, $new);
+        };
+
+        self::assertSame([], $this->drain());
+        self::assertSame([self::json($frame), self::json(self::ANSWER)], $this->queue->frames[self::SESSION]);
     }
 
     /** One was parked for this worker while the last stream closed here, the other came when there was none. */

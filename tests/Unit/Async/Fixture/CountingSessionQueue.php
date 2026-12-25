@@ -26,6 +26,9 @@ final class CountingSessionQueue implements SseSessionQueueInterface
     /** From this pop on every one fails, as when Redis goes away in the middle of a drain. */
     public ?int $failFromPop = null;
 
+    /** Runs inside {@see pop()}, once the frame is taken: what another worker did before the answer was here. */
+    public ?\Closure $duringPop = null;
+
     /** @var array<string, list<string>> */
     public array $frames = [];
 
@@ -93,6 +96,7 @@ final class CountingSessionQueue implements SseSessionQueueInterface
         $frames = $this->frames[$sessionId] ?? [];
         $raw = array_shift($frames);
         $this->frames[$sessionId] = $frames;
+        ($this->duringPop)?->__invoke();
 
         return ['ok' => true, 'raw' => $raw];
     }

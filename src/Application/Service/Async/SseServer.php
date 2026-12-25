@@ -376,9 +376,7 @@ final class SseServer implements FeedStreamSinkInterface
      */
     private function flushBacklog(string $sessionId, Response $response, SseHeldOpenState $state): void
     {
-        if ($this->workerTables()->supersededAt($sessionId, $response) !== null) {
-            $state->close(); // what waits is the newer connection's
-
+        if (!$this->mayTake($sessionId, $response, $state)) {
             return;
         }
 
@@ -388,7 +386,7 @@ final class SseServer implements FeedStreamSinkInterface
         }
         $left = [];
         foreach (array_filter($waiting) as $data) {
-            if (!$state->goesOn() || !$this->pass($sessionId, $response, $data, $state)) {
+            if (!$this->pass($sessionId, $response, $data, $state)) {
                 $left[] = $data;
                 $state->close(); // and those behind it, or the page would get them first
             }
@@ -422,11 +420,11 @@ final class SseServer implements FeedStreamSinkInterface
      *
      * @param array<string, mixed> $data
      * @return bool false when it is still to go, and the caller keeps it: the page did not take it, or
-     *              the stream is over, and a control asks something of one that goes on
+     *              is on a newer connection, or the stream is over, and a control asks something of one that goes on
      */
     private function pass(string $sessionId, Response $response, array $data, SseHeldOpenState $state): bool
     {
-        if ($state->isClosed() && SseControlFrame::isControl($data)) {
+        if (!$this->mayTake($sessionId, $response, $state) || ($state->isClosed() && SseControlFrame::isControl($data))) {
             return false;
         }
         $ctrl = $this->handleControlFrame($sessionId, $response, $data);
@@ -446,6 +444,16 @@ final class SseServer implements FeedStreamSinkInterface
         $state->markWritten(time());
 
         return true;
+    }
+
+    /** Whether the stream has a use for one more frame. Once a newer connection holds the session, the rest is that one's. */
+    private function mayTake(string $sessionId, Response $response, SseHeldOpenState $state): bool
+    {
+        if ($this->workerTables()->supersededAt($sessionId, $response) !== null) {
+            $state->close();
+        }
+
+        return $state->goesOn();
     }
 
     /**
@@ -818,7 +826,7 @@ final class SseServer implements FeedStreamSinkInterface
      */
     private function drainSameWorkerQueue(string $sessionId, Response $response, SseHeldOpenState $state): void
     {
-        while ($state->goesOn() && ($data = $this->sessionRegistry()->shiftQueued($sessionId)) !== null) {
+        while ($this->mayTake($sessionId, $response, $state) && ($data = $this->sessionRegistry()->shiftQueued($sessionId)) !== null) {
             if (!$this->pass($sessionId, $response, $data, $state)) {
                 $this->leaveForNext($sessionId, [$data]); // the rest of the queue closeSession() leaves behind it
                 $state->close();
@@ -844,15 +852,12 @@ final class SseServer implements FeedStreamSinkInterface
         }
 
         foreach ($tables->readDeliveriesFor($tables->currentWorkerId(), $sessionId) as $row) {
-            if (!$state->goesOn()) {
-                return;
-            }
             $data = SseFrameFactory::decodeQueued($row['payload']);
             if ($data === null) {
                 continue;
             }
             if (!$state->recordTableWrite($this->pass($sessionId, $response, $data, $state), time())) {
-                return; // the row stays, and those behind it: read again a tick from now
+                return; // the row stays, and those behind it: read again a tick from now, or by the newer connection
             }
             $tables->deleteDelivery($row['key']);
         }
@@ -1048,7 +1053,6 @@ final class SseServer implements FeedStreamSinkInterface
         return $this->runtime()->deferredBlockOrchestrator;
     }
 
-    /** Until the queue is empty, the stream is over, or a newer connection holds the session: the rest is its then. */
     private function drainRedisQueueForSession(string $sessionId, Response $response, SseHeldOpenState $state): void
     {
         $queue = $this->redisSessionQueue();
@@ -1056,12 +1060,7 @@ final class SseServer implements FeedStreamSinkInterface
             return;
         }
 
-        while ($state->goesOn()) {
-            if ($this->workerTables()->supersededAt($sessionId, $response) !== null) {
-                $state->close();
-
-                return;
-            }
+        while ($this->mayTake($sessionId, $response, $state)) {
             $popped = $queue->pop($sessionId);
             if (!$popped['ok']) {
                 $this->sessionRegistry()->retryRedisSoon($sessionId); // the wake was spent on a pop that failed: ask again in a tick

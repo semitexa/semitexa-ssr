@@ -77,6 +77,9 @@ final class AnAnswerThatComesWhileAStreamClosesTest extends TestCase
     /** @var array<string, mixed> */
     private array $saved = [];
 
+    /** @var array<class-string, array<string, mixed>> what they hold for others, set aside: they are the process's */
+    private array $registries = [DeferredRequestRegistry::class => [], SubscriptionDtoRegistry::class => []];
+
     private SseSessionRegistry $registry;
 
     private SseWorkerTables $tables;
@@ -98,6 +101,13 @@ final class AnAnswerThatComesWhileAStreamClosesTest extends TestCase
         $this->maxAge = getenv('SSE_MAX_CONNECTION_AGE_SECONDS');
         foreach (self::SLOTS as $name) {
             $this->saved[$name] = (new \ReflectionProperty(SseServer::class, $name))->getValue(AsyncResourceSseServer::instance());
+        }
+        foreach (array_keys($this->registries) as $class) {
+            $registry = new \ReflectionClass($class);
+            $this->registries[$class] = $registry->getStaticProperties();
+            foreach (array_intersect_key($registry->getDefaultProperties(), $this->registries[$class]) as $name => $empty) {
+                $registry->setStaticPropertyValue($name, $empty);
+            }
         }
         $sessions = new Table(64);
         $sessions->column('worker_id', Table::TYPE_INT, 8);
@@ -149,8 +159,12 @@ final class AnAnswerThatComesWhileAStreamClosesTest extends TestCase
             $this->put($name, $value);
         }
         putenv('SSE_MAX_CONNECTION_AGE_SECONDS' . ($this->maxAge === false ? '' : '=' . $this->maxAge));
-        DeferredRequestRegistry::reset();
-        SubscriptionDtoRegistry::clear();
+        DeferredRequestRegistry::reset(); // ends what this test's own one started
+        foreach ($this->registries as $class => $values) {
+            foreach ($values as $name => $value) {
+                (new \ReflectionClass($class))->setStaticPropertyValue($name, $value);
+            }
+        }
     }
 
     #[Test]
@@ -598,6 +612,30 @@ final class AnAnswerThatComesWhileAStreamClosesTest extends TestCase
         self::assertSame([self::json(self::ANSWER), self::CONNECTED, self::CLOSE], $this->drain());
     }
 
+    /** @return iterable<string, array{array<string, mixed>, list<string>}> what the stream has no use for, and all the next one writes */
+    public static function givenBack(): iterable
+    {
+        yield 'a frame the page did not take' => [self::EARLIER, [self::json(self::EARLIER), self::json(self::ANSWER), self::CONNECTED, self::CLOSE]];
+        yield 'what is asked of a stream that is over' => [self::LOST, ['{"event":"close","reason":"access_revoked","close":true}']];
+    }
+
+    /**
+     * Redis goes away right after it gave the frame.
+     *
+     * @param array<string, mixed> $frame
+     * @param list<string> $next
+     */
+    #[Test]
+    #[DataProvider('givenBack')]
+    public function what_redis_does_not_take_back_still_comes_before_what_it_holds(array $frame, array $next): void
+    {
+        $this->queue->push(self::SESSION, [self::DONE, $frame, self::ANSWER]);
+        $this->queue->takesBack = false;
+
+        self::assertSame([self::json(self::DONE)], $this->connect(['mode' => 'live'], static fn (string $written): bool => $written !== self::json(self::EARLIER)));
+        self::assertSame($next, $this->drain());
+    }
+
     /** @return iterable<string, array{bool}> */
     public static function stores(): iterable
     {
@@ -755,6 +793,31 @@ final class AnAnswerThatComesWhileAStreamClosesTest extends TestCase
         // The new stream has the frame in its own queue, or finds it in Redis when it has claimed the session.
         self::assertSame($claimed ? [self::EARLIER] : [], $this->registry->queued(self::SESSION));
         self::assertSame($claimed ? [] : [self::json(self::EARLIER)], $this->queue->frames[self::SESSION] ?? []);
+    }
+
+    /** The page is back, on the same worker, while its old stream still writes to the socket it has left. */
+    #[Test]
+    #[DataProvider('stores')]
+    public function what_a_stream_replaced_on_its_own_worker_did_not_get_out_goes_to_the_new_one(bool $redis): void
+    {
+        $this->queue->stores = $redis;
+        $new = $this->createStub(Response::class);
+        $this->connect(['mode' => 'live'], function (string $written) use ($new): bool {
+            if ($written === self::CONNECTED_LIVE) {
+                AsyncResourceSseServer::deliver(self::SESSION, self::EARLIER);
+
+                return true;
+            }
+            $this->registry->open(self::SESSION, $new, '', '');
+            $this->tables->recordOwnership(self::SESSION, $new);
+
+            return false;
+        });
+
+        self::assertTrue($this->registry->isOpenWith(self::SESSION, $new));
+        self::assertNull($this->tables->supersededAt(self::SESSION, $new));
+        // Where a held stream looks: the pending table is read only by one that opens.
+        self::assertSame([self::json(self::EARLIER)], $redis ? $this->queue->frames[self::SESSION] : array_column($this->tables->readDeliveriesFor(0, self::SESSION), 'payload'));
     }
 
     /** The page is back on another worker, and the old stream still had a frame for it. */

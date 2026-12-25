@@ -17,6 +17,9 @@ final class CountingSessionQueue implements SseSessionQueueInterface
     /** False: there is no store, as on a server without Redis. */
     public bool $stores = true;
 
+    /** False: what was popped is not taken back, as when Redis goes away in between. */
+    public bool $takesBack = true;
+
     /** How many of the next pops fail, as they do with the breaker open or the pool exhausted. */
     public int $failNextPops = 0;
 
@@ -67,9 +70,13 @@ final class CountingSessionQueue implements SseSessionQueueInterface
         return $this->stores;
     }
 
-    public function pushRaw(string $sessionId, string $raw): void
+    public function pushRaw(string $sessionId, string $raw): bool
     {
-        $this->frames[$sessionId] = [$raw, ...$this->frames[$sessionId] ?? []];
+        if ($this->takesBack) {
+            $this->frames[$sessionId] = [$raw, ...$this->frames[$sessionId] ?? []];
+        }
+
+        return $this->takesBack;
     }
 
     public function pop(string $sessionId): array

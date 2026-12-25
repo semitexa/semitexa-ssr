@@ -1075,7 +1075,9 @@ final class SseServer implements FeedStreamSinkInterface
 
             $data = SseFrameFactory::decodeQueued($raw);
             if ($data !== null && !$this->pass($sessionId, $response, $data, $state)) {
-                $queue->pushRaw($sessionId, $raw); // back to the head, for the stream that comes next
+                if (!$queue->pushRaw($sessionId, $raw)) { // back to the head, for the stream that comes next
+                    $this->park($sessionId, $data); // which reads what is parked before what Redis holds
+                }
                 $state->close();
 
                 return;
@@ -1228,8 +1230,8 @@ final class SseServer implements FeedStreamSinkInterface
 
     /**
      * Without Redis: the Swoole tables, of a single server only. The frame goes to the worker that
-     * owns the socket — unless that is this worker, in which case the session is gone and the frame
-     * belongs in the pending queue.
+     * holds the session, this one too: a held stream looks nowhere else, and may have replaced the
+     * one that leaves the frame. With no such worker it waits for the page's next connection.
      *
      * @param array<string, mixed> $data
      */
@@ -1238,9 +1240,9 @@ final class SseServer implements FeedStreamSinkInterface
         $tables = $this->workerTables();
         if ($tables->canRouteCrossWorker()) {
             $targetWorkerId = $tables->ownerWorkerId($sessionId);
-            // Owned elsewhere: a frame a full table refuses is dropped and said, not parked
-            // where only a reconnect reads it, after the frames that followed it.
-            if ($targetWorkerId !== null && $targetWorkerId !== $tables->currentWorkerId()) {
+            // A frame a full table refuses is dropped and said, not parked where only a
+            // reconnect reads it, after the frames that followed it.
+            if ($targetWorkerId !== null) {
                 $tables->queueForWorker($sessionId, $targetWorkerId, $data);
 
                 return;

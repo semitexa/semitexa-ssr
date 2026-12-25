@@ -36,8 +36,12 @@ interface SseSessionQueueInterface
      */
     public function tryPush(string $sessionId, array $data): bool;
 
-    /** Return one already-encoded frame the socket rejected after it was popped. */
-    public function pushRaw(string $sessionId, string $raw): void;
+    /**
+     * Return one already-encoded frame the stream had no use for after it was popped, to the head.
+     *
+     * @return bool false when the store did not take it back and the caller must fall back
+     */
+    public function pushRaw(string $sessionId, string $raw): bool;
 
     /**
      * @return array{ok: bool, raw: string|null} `ok=false`: the store failed, stop

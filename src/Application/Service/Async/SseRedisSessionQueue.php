@@ -360,11 +360,12 @@ final class SseRedisSessionQueue implements SseSessionQueueInterface
     /**
      * Return a single already-encoded frame to the head of the queue — used when
      * the socket rejected a frame that had already been popped, so it is not
-     * lost between the pop and the failed write.
+     * lost between the pop and the failed write. Reports whether Redis took it,
+     * as {@see self::tryPush()} does.
      */
-    public function pushRaw(string $sessionId, string $raw): void
+    public function pushRaw(string $sessionId, string $raw): bool
     {
-        $this->write($sessionId, [$raw], 'Redis SSE requeue failed', [], atHead: true);
+        return $this->write($sessionId, [$raw], 'Redis SSE requeue failed', [], atHead: true);
     }
 
     /**

@@ -88,14 +88,12 @@ final class SseDeferredDoor
     /**
      * Admit a deferred request and start streaming its blocks.
      *
-     * @param mixed $response   the live SSE response, written to directly on rejection
      * @param mixed $lastEventId resume point, when the client is reconnecting
      *
-     * @return bool false when the door stayed shut — the caller must then close
-     *              the connection, as the terminal frame has already gone out
+     * @return array<string, mixed>|null null when the door opened; else the terminal frame, for the
+     *                                   caller to end its stream with ({@see SseHeldOpenState::closeWith()})
      */
     public function open(
-        mixed $response,
         string $sessionId,
         string $deferredRequestId,
         string $bindToken,
@@ -103,14 +101,12 @@ final class SseDeferredDoor
         bool $allowPersistentDeferredSse,
         bool $keepChannelOpen,
         ?CoreRequest $visitor = null,
-    ): bool {
+    ): ?array {
         // Asked again here although {@see turnsAway()} already asked before the
         // stream opened: the entry can expire in between, and this method is also
         // reached without that first check.
         if (!self::admits($deferredRequestId, $bindToken)) {
-            $this->refuse($response, $deferredRequestId, $bindToken);
-
-            return false;
+            return self::refusal($deferredRequestId, $bindToken);
         }
 
         $this->stream(
@@ -122,7 +118,7 @@ final class SseDeferredDoor
             $visitor,
         );
 
-        return true;
+        return null;
     }
 
     /**
@@ -157,17 +153,15 @@ final class SseDeferredDoor
         }
 
         SseStreamHead::send($response);
-        $this->refuse($response, $deferredRequestId, $bindToken);
+        ($this->writeFrame)($response, self::refusal($deferredRequestId, $bindToken));
         SseStreamHead::end($response);
 
         return true;
     }
 
-    private function refuse(mixed $response, string $deferredRequestId, string $bindToken): void
+    /** @return array<string, mixed> the terminal frame */
+    private static function refusal(string $deferredRequestId, string $bindToken): array
     {
-        // Written straight to the response rather than queued: the caller
-        // closes the connection immediately after, so a queued frame might
-        // never be flushed.
         // The decision that ends the exchange, so it belongs in the trace.
         // Without it a developer sees a connection that opened, said done and
         // closed, with nothing saying which check refused it.
@@ -177,7 +171,7 @@ final class SseDeferredDoor
             'had_token' => $bindToken !== '',
         ]);
 
-        ($this->writeFrame)($response, self::TERMINAL_FRAME);
+        return self::TERMINAL_FRAME;
     }
 
     private function stream(

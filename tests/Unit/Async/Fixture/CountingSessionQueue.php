@@ -7,15 +7,27 @@ namespace Semitexa\Ssr\Tests\Unit\Async\Fixture;
 use Semitexa\Ssr\Domain\Contract\SseSessionQueueInterface;
 
 /**
- * A session queue with no Redis behind it: always available, holds the encoded
- * frames a test puts in it, and counts how often it is asked for one.
+ * A session queue with no Redis behind it: holds the encoded frames a test or
+ * the server puts in it, and counts how often it is asked for one.
  */
 final class CountingSessionQueue implements SseSessionQueueInterface
 {
     public int $pops = 0;
 
+    /** False: there is no store, as on a server without Redis. */
+    public bool $stores = true;
+
+    /** False: what was popped is not taken back, as when Redis goes away in between. */
+    public bool $takesBack = true;
+
     /** How many of the next pops fail, as they do with the breaker open or the pool exhausted. */
     public int $failNextPops = 0;
+
+    /** From this pop on every one fails, as when Redis goes away in the middle of a drain. */
+    public ?int $failFromPop = null;
+
+    /** Runs inside {@see pop()}, once the frame is taken: what another worker did before the answer was here. */
+    public ?\Closure $duringPop = null;
 
     /** @var array<string, list<string>> */
     public array $frames = [];
@@ -40,21 +52,34 @@ final class CountingSessionQueue implements SseSessionQueueInterface
 
     public function isAvailable(): bool
     {
-        return true;
+        return $this->stores;
     }
 
-    public function push(string $sessionId, array $payloads): void
+    public function push(string $sessionId, array $payloads): bool
     {
+        foreach ($payloads as $data) {
+            $this->tryPush($sessionId, (array) $data);
+        }
+
+        return $this->stores || $payloads === [];
     }
 
     public function tryPush(string $sessionId, array $data): bool
     {
-        return true;
+        if ($this->stores) {
+            $this->frames[$sessionId][] = json_encode($data, JSON_THROW_ON_ERROR);
+        }
+
+        return $this->stores;
     }
 
-    public function pushRaw(string $sessionId, string $raw): void
+    public function pushRaw(string $sessionId, string $raw): bool
     {
-        $this->frames[$sessionId][] = $raw;
+        if ($this->takesBack) {
+            $this->frames[$sessionId] = [$raw, ...$this->frames[$sessionId] ?? []];
+        }
+
+        return $this->takesBack;
     }
 
     public function pop(string $sessionId): array
@@ -65,9 +90,13 @@ final class CountingSessionQueue implements SseSessionQueueInterface
 
             return ['ok' => false, 'raw' => null];
         }
+        if ($this->failFromPop !== null && $this->pops >= $this->failFromPop) {
+            return ['ok' => false, 'raw' => null];
+        }
         $frames = $this->frames[$sessionId] ?? [];
         $raw = array_shift($frames);
         $this->frames[$sessionId] = $frames;
+        ($this->duringPop)?->__invoke();
 
         return ['ok' => true, 'raw' => $raw];
     }

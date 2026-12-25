@@ -58,10 +58,10 @@ final class SseDeferredDoorTest extends TestCase
         $this->bootRegistry();
         DeferredRequestRegistry::store('dr_1', 'demo.home', ['k' => 'v'], ['slot-a'], 'the-real-token');
 
-        $opened = $this->door()->open(null, 'sess-1', 'dr_1', 'a-forged-token', null, false, false);
+        $refusal = $this->door()->open('sess-1', 'dr_1', 'a-forged-token', null, false, false);
 
-        self::assertFalse($opened);
-        self::assertSame([self::terminalFrame()], $this->written, 'the terminal frame goes straight to the response');
+        self::assertSame(self::terminalFrame(), $refusal, 'the caller ends its stream with the terminal frame');
+        self::assertSame([], $this->written, 'when it has given its session up, so nothing is written here');
         self::assertSame([], $this->delivered, 'nothing may be queued for a rejected redeem');
         self::assertNotNull(
             DeferredRequestRegistry::consume('dr_1'),
@@ -112,9 +112,9 @@ final class SseDeferredDoorTest extends TestCase
         $this->bootRegistry();
         DeferredRequestRegistry::store('dr_2', 'demo.home', ['k' => 'v'], ['slot-a'], 'good-token');
 
-        $opened = $this->door()->open(null, 'sess-2', 'dr_2', 'good-token', null, false, false);
+        $refusal = $this->door()->open('sess-2', 'dr_2', 'good-token', null, false, false);
 
-        self::assertTrue($opened);
+        self::assertNull($refusal);
         self::assertSame([], $this->written, 'an admitted request writes no terminal frame');
         self::assertSame([], $this->delivered, 'nor any terminal frame on the queue');
         self::assertCount(1, $this->streamed, 'the blocks are handed to the orchestrator exactly once');
@@ -142,9 +142,9 @@ final class SseDeferredDoorTest extends TestCase
             return null; // gone by the time the page is fetched
         });
 
-        $opened = $door->open(null, 'sess-race', 'dr_race', 'tok', null, false, false);
+        $refusal = $door->open('sess-race', 'dr_race', 'tok', null, false, false);
 
-        self::assertTrue($opened, 'the bind token was valid, so the door did open');
+        self::assertNull($refusal, 'the bind token was valid, so the door did open');
         self::assertSame(1, $reads, 'the page lookup ran exactly once');
         self::assertSame([], $this->streamed, 'nothing may stream for an entry that is gone');
         self::assertSame(
@@ -188,14 +188,10 @@ final class SseDeferredDoorTest extends TestCase
             },
         );
 
-        $opened = $door->open(null, 'sess-3', 'dr_never_minted', 'tok', null, false, false);
+        $refusal = $door->open('sess-3', 'dr_never_minted', 'tok', null, false, false);
 
-        self::assertFalse($opened, 'an id with no entry cannot satisfy the bind-token check');
-        self::assertSame(
-            [self::terminalFrame()],
-            $this->written,
-            'the unknown id is refused with the terminal frame',
-        );
+        self::assertSame(self::terminalFrame(), $refusal, 'an id with no entry cannot satisfy the bind-token check');
+        self::assertSame([], $this->written);
         self::assertSame([], $this->spawned, 'nothing is spawned for an id that was never minted');
     }
 
@@ -226,9 +222,9 @@ final class SseDeferredDoorTest extends TestCase
             },
         );
 
-        $opened = $door->open(null, 'sess-4', 'dr_4', 'tok', null, false, false);
+        $refusal = $door->open('sess-4', 'dr_4', 'tok', null, false, false);
 
-        self::assertTrue($opened, 'the door opened; the failure came later');
+        self::assertNull($refusal, 'the door opened; the failure came later');
         self::assertSame([['sess-4', self::terminalFrame()]], $this->delivered);
     }
 
@@ -244,8 +240,8 @@ final class SseDeferredDoorTest extends TestCase
         DeferredRequestRegistry::store('dr_6', 'demo.home', ['k' => 'v'], ['slot-a'], 'tok');
 
         $door = $this->door();
-        $door->open(null, 'sess-6', 'dr_6', 'tok', null, false, false);
-        $door->open(null, 'sess-6', 'dr_6', 'tok', null, false, false);
+        $door->open('sess-6', 'dr_6', 'tok', null, false, false);
+        $door->open('sess-6', 'dr_6', 'tok', null, false, false);
 
         self::assertCount(2, $this->streamed, 'both redeems stream');
         self::assertSame([], $this->delivered, 'neither is abandoned');
@@ -260,16 +256,16 @@ final class SseDeferredDoorTest extends TestCase
         $this->bootRegistry();
         DeferredRequestRegistry::store('dr_5', 'demo.home', ['k' => 'v'], ['slot-a'], 'tok');
 
-        $this->door()->open(null, 'sess-5', 'dr_5', 'wrong', null, false, false);   // bind-token refusal
-        $this->door()->open(null, 'sess-5', 'dr_missing', 'tok', null, false, false); // unknown-id refusal
+        $frames = [
+            $this->door()->open('sess-5', 'dr_5', 'wrong', null, false, false),   // bind-token refusal
+            $this->door()->open('sess-5', 'dr_missing', 'tok', null, false, false), // unknown-id refusal
+        ];
+        $this->door()->turnsAway(null, 'dr_5', 'wrong');                          // the same before a stream opens
 
-        $frames = array_merge(
-            $this->written,
-            array_map(static fn (array $d): array => $d[1], $this->delivered),
-        );
-
-        self::assertCount(2, $frames);
-        self::assertSame($frames[0], $frames[1], 'both refusal paths must emit the same frame');
+        self::assertCount(1, $this->written);
+        self::assertSame($frames[0], $frames[1], 'both refusal paths must give the same frame');
+        self::assertSame($frames[0], $this->written[0], 'and so must a refusal before the stream');
+        self::assertNotNull($frames[0]);
         self::assertFalse($frames[0]['reconnect'], 'a refused client must never be told to retry');
         self::assertTrue($frames[0]['close']);
     }

@@ -316,21 +316,21 @@ final class SseServer implements FeedStreamSinkInterface
      *
      * Pinned by SseConnectionCounterLeakTest.
      *
-     * @return \Closure(): void
+     * @return \Closure(SseHeldOpenState|null=): void
      */
     private function registerExactlyOnceTeardown(string $sessionId, Response $response): \Closure
     {
         $closed = false;
-        $close = function () use (&$closed, $sessionId, $response): void {
+        $close = function (?SseHeldOpenState $state = null) use (&$closed, $sessionId, $response): void {
             if ($closed) {
                 return;
             }
             $closed = true;
-            $this->closeSession($sessionId, $response);
+            $this->closeSession($sessionId, $response, $state);
         };
 
         if (class_exists(\Swoole\Coroutine::class, false) && \Swoole\Coroutine::getCid() > 0) {
-            \Swoole\Coroutine::defer($close);
+            \Swoole\Coroutine::defer(static fn () => $close()); // Swoole gives a deferred function what the coroutine returned
         }
 
         return $close;
@@ -374,38 +374,97 @@ final class SseServer implements FeedStreamSinkInterface
      * table. That order is arrival order, which is why both stores exist rather
      * than one.
      */
-    private function flushBacklog(string $sessionId, Response $response): void
+    private function flushBacklog(string $sessionId, Response $response, SseHeldOpenState $state): void
     {
-        foreach ($this->sessionRegistry()->takeBuffered($sessionId) as $data) {
-            $this->writeSse($response, $data);
+        if (!$this->mayTake($sessionId, $response, $state)) {
+            return;
         }
 
-        // Flush pending table for this session only
-        foreach ($this->workerTables()->takePendingFor($sessionId) as $payload) {
-            $data = SseFrameFactory::decodeQueued($payload);
-            if ($data !== null) {
-                $this->writeSse($response, $data);
+        $waiting = $this->sessionRegistry()->takeBuffered($sessionId);
+        foreach ($this->workerTables()->takeWaitingFor($sessionId) as $payload) {
+            $waiting[] = SseFrameFactory::decodeQueued($payload);
+        }
+        $left = [];
+        foreach (array_filter($waiting) as $data) {
+            if (!$this->pass($sessionId, $response, $data, $state)) {
+                $left[] = $data;
+                $state->close(); // and those behind it, or the page would get them first
             }
+        }
+        $this->leaveForNext($sessionId, $left);
+    }
+
+    /**
+     * What a stream did not get out, in its order, for the one the page opens next: where that one looks first.
+     *
+     * @param list<array<string, mixed>> $frames
+     */
+    private function leaveForNext(string $sessionId, array $frames): void
+    {
+        if ($this->redisSessionQueue()->push($sessionId, $frames)) { // an empty list never reaches Redis
+            return;
+        }
+        foreach ($frames as $frame) {
+            $this->park($sessionId, $frame);
         }
     }
 
     /**
-     * Drain-mode ending: flush anything that landed between admit and here, then
-     * emit the canonical close frame so the client's `close` listener fires
-     * deterministically instead of the stream merely going quiet.
+     * What a store held for the page goes its way: a control is acted on, the frame the stream ends
+     * with is kept for last, any other is written.
+     *
+     * Track R · R4 — a control marker is caught here before it can be written as a data frame,
+     * whichever store it came through (§C.4). Off the session-addressed Redis queue (the canonical
+     * X→W seam) or its table fallback the OWNING worker W drains it, so its worker-local tier-2
+     * context resolves; a miss, drained on a worker without the record, is the safe no-op edge.
+     *
+     * @param array<string, mixed> $data
+     * @return bool false when it is still to go, and the caller keeps it: the page did not take it, or
+     *              is on a newer connection, or the stream is over, and a control asks something of one that goes on
      */
-    private function completeDrain(string $sessionId, Response $response): void
+    private function pass(string $sessionId, Response $response, array $data, SseHeldOpenState $state): bool
     {
-        foreach ($this->sessionRegistry()->takeQueued($sessionId) as $data) {
-            $this->writeSse($response, $data);
+        if (!$this->mayTake($sessionId, $response, $state) || ($state->isClosed() && SseControlFrame::isControl($data))) {
+            return false;
         }
-        $this->writeSse($response, [
-            'event'  => 'close',
-            'type'   => 'done',
-            'close'  => true,
-            'live'   => false,
-            'reason' => 'drain_complete',
-        ]);
+        $ctrl = $this->handleControlFrame($sessionId, $response, $data);
+        if ($ctrl === self::CTRL_HANDLED_CLOSE) {
+            $state->close();
+
+            return true;
+        }
+        if ($ctrl !== self::CTRL_HANDLED_CONTINUE) {
+            if ($state->keptForLast($data)) {
+                return true;
+            }
+            if (!$this->writeSse($response, $data)) {
+                return false;
+            }
+        }
+        $state->markWritten(time());
+
+        return true;
+    }
+
+    /** Whether the stream has a use for one more frame. Once a newer connection holds the session, the rest is that one's. */
+    private function mayTake(string $sessionId, Response $response, SseHeldOpenState $state): bool
+    {
+        if ($this->workerTables()->supersededAt($sessionId, $response) !== null) {
+            $state->close();
+        }
+
+        return $state->goesOn();
+    }
+
+    /**
+     * Drain-mode ending: flush what landed between admit and here, then end with the canonical
+     * close frame, so the client's `close` listener fires instead of the stream going quiet.
+     */
+    private function completeDrain(string $sessionId, Response $response, SseHeldOpenState $state): void
+    {
+        $this->drainCrossWorkerTable($sessionId, $response, $state);
+        $this->drainSameWorkerQueue($sessionId, $response, $state);
+        $state->closeWith(['event' => 'close', 'type' => 'done', 'close' => true, 'live' => false, 'reason' => 'drain_complete']);
     }
 
     /**
@@ -415,18 +474,16 @@ final class SseServer implements FeedStreamSinkInterface
      * closes with `reconnect: false`, because retrying cannot help — the request
      * id belongs to somebody else's page.
      *
-     * @return bool `false` when the caller must close the stream.
+     * @return array<string, mixed>|null the frame to end the stream with, null when the door opened
      */
     private function openDeferredDoor(
         Request $request,
-        Response $response,
         string $sessionId,
         string $deferredRequestId,
         mixed $lastEventId,
         string $resolvedMode,
-    ): bool {
+    ): ?array {
         return $this->deferredDoor()->open(
-            $response,
             $sessionId,
             $deferredRequestId,
             $this->getSsrBindToken($request),
@@ -522,11 +579,12 @@ final class SseServer implements FeedStreamSinkInterface
         $replay = ($transport = $this->transport()) instanceof ReplayingSseTransport ? $transport->resume($response, $sessionId, $stream->lastEventId) : [];
 
         // Flush local buffer for this session only
-        $this->flushBacklog($sessionId, $response);
-
-        if ($this->drainRedisQueueForSession($sessionId, $response)) {
+        $state = new SseHeldOpenState($authenticatedUserId, time());
+        $this->flushBacklog($sessionId, $response, $state);
+        $this->drainRedisQueueForSession($sessionId, $response, $state);
+        if ($state->isClosed()) {
             \Semitexa\Core\Server\InFlightRequests::tearDownAfterDrain(); // a re-run on a draining worker ends here: spare the teardown
-            $close();
+            $close($state);
             return;
         }
 
@@ -545,8 +603,8 @@ final class SseServer implements FeedStreamSinkInterface
         // between admit and here, then emit the canonical close frame so
         // the client's `close` listener fires deterministically.
         if ($resolvedMode === self::TRANSPORT_MODE_DRAIN && !$stream->hasDeferredRequest()) {
-            $this->completeDrain($sessionId, $response);
-            $close();
+            $this->completeDrain($sessionId, $response, $state);
+            $close($state);
             return;
         }
 
@@ -556,17 +614,16 @@ final class SseServer implements FeedStreamSinkInterface
         }
 
         // Trigger deferred block streaming if deferred_request_id is present
-        if ($stream->hasDeferredRequest()
-            && !$this->openDeferredDoor($request, $response, $sessionId, $stream->deferredRequestId, ReplayingSseTransport::isReplayId($stream->lastEventId) ? null : $stream->lastEventId, $resolvedMode)
-        ) {
-            $close();
+        $refusal = !$stream->hasDeferredRequest() ? null
+            : $this->openDeferredDoor($request, $sessionId, $stream->deferredRequestId, ReplayingSseTransport::isReplayId($stream->lastEventId) ? null : $stream->lastEventId, $resolvedMode);
+        if ($refusal !== null) {
+            $state->closeWith($refusal);
+            $close($state);
             return;
         }
 
         $this->runtime()->wakeSubscriber?->ensureRunning();
-        $this->runHeldOpenLoop($sessionId, $request, $response, $authenticatedUserId);
-
-        $close();
+        $close($this->runHeldOpenLoop($sessionId, $request, $response, $authenticatedUserId));
     }
 
     /**
@@ -686,18 +743,16 @@ final class SseServer implements FeedStreamSinkInterface
      * Extracted from {@see handleSse()} so a non-kiss own-route stream
      * ({@see serveResourceStream()}, the Track R · R8c held-open grid) is serviced
      * by the EXACT same loop — including R4's re-run branch — rather than a parallel
-     * copy. Kiss is byte-unchanged: {@see handleSse()} still computes the same
-     * pre-loop state and calls this with it. The loop does NOT close the session;
-     * the caller owns {@see closeSession()} (so a caller can run teardown hooks
-     * around it). It ends when the worker drains: see HeldOpenLoopStandsDownOnDrainTest;
-     * with a live {@see SseWakeSubscriber} it parks until woken or due: HeldOpenLoopIdleRedisTest.
+     * copy. It does NOT close the session: the caller owns {@see closeSession()}, and may
+     * run teardown hooks around it. It ends when the worker drains (HeldOpenLoopStandsDownOnDrainTest);
+     * with a live {@see SseWakeSubscriber} it parks until woken or due (HeldOpenLoopIdleRedisTest).
      */
     private function runHeldOpenLoop(
         string $sessionId,
         Request $request,
         Response $response,
         string $authenticatedUserId,
-    ): void {
+    ): SseHeldOpenState {
         // The response is out (headers, first frame), the coroutine stays until
         // the connection closes: deferred work stops waiting for that.
         \Semitexa\Core\Server\AfterResponse::holdOpen();
@@ -710,7 +765,7 @@ final class SseServer implements FeedStreamSinkInterface
         while (!$state->isClosed() && !\Semitexa\Core\Lifecycle\WorkerDrainSignal::isDraining() && $this->sessionRegistry()->isOpenWith($sessionId, $response) && $this->workerTables()->supersededAt($sessionId, $response) === null) {
             // Hard connection-age cap — bounds hanging-connection attacks.
             if ($state->hasOutlivedCap(time(), $maxAgeSeconds)) {
-                $this->writeSse($response, ['event' => 'close', 'reason' => 'max_age', 'close' => true]);
+                $state->closeWith(['event' => 'close', 'reason' => 'max_age', 'close' => true]);
                 break;
             }
 
@@ -724,10 +779,7 @@ final class SseServer implements FeedStreamSinkInterface
 
             // The wake flag is taken BEFORE the pop: one landing during it stays set for the wait below.
             if (!$state->isClosed() && $state->isRedisPollDue($this->sessionRegistry()->takeRedisDirty($sessionId), $wakeHealthy)) {
-                // Asked again: a wake is also how a superseded loop is told, and Redis then holds the new connection's frames.
-                if ($this->workerTables()->supersededAt($sessionId, $response) !== null || $this->drainRedisQueueForSession($sessionId, $response)) {
-                    $state->close();
-                }
+                $this->drainRedisQueueForSession($sessionId, $response, $state);
             }
 
             if ($state->isClosed()) {
@@ -748,6 +800,8 @@ final class SseServer implements FeedStreamSinkInterface
             }
         }
         \Semitexa\Core\Server\InFlightRequests::tearDownAfterDrain(); // left for the drain: the teardown after this is spared, not cut
+
+        return $state;
     }
 
     /**
@@ -772,34 +826,9 @@ final class SseServer implements FeedStreamSinkInterface
      */
     private function drainSameWorkerQueue(string $sessionId, Response $response, SseHeldOpenState $state): void
     {
-        while (($data = $this->sessionRegistry()->shiftQueued($sessionId)) !== null) {
-            // Track R · R4 — catch a control marker before it can be written
-            // as a data frame (same-worker path: X==W, the control landed on
-            // this worker's in-memory queue).
-            $ctrl = $this->handleControlFrame($sessionId, $response, $data);
-            if ($ctrl === self::CTRL_HANDLED_CLOSE) {
-                $state->close();
-
-                return;
-            }
-            if ($ctrl === self::CTRL_HANDLED_CONTINUE) {
-                $state->markWritten(time());
-                continue;
-            }
-
-            if (!$this->writeSse($response, $data)) {
-                // Durability: the socket died mid-send. Requeue this
-                // in-flight payload (already shifted off the queue) to
-                // Redis so the reconnecting subscriber drains it; any
-                // remaining queue items are flushed by closeSession.
-                $this->redisSessionQueue()->push($sessionId, [$data]);
-                $state->close();
-
-                return;
-            }
-            $state->markWritten(time());
-
-            if ($this->shouldCloseAfterPayload($data)) {
+        while ($this->mayTake($sessionId, $response, $state) && ($data = $this->sessionRegistry()->shiftQueued($sessionId)) !== null) {
+            if (!$this->pass($sessionId, $response, $data, $state)) {
+                $this->leaveForNext($sessionId, [$data]); // the rest of the queue closeSession() leaves behind it
                 $state->close();
 
                 return;
@@ -817,46 +846,20 @@ final class SseServer implements FeedStreamSinkInterface
      */
     private function drainCrossWorkerTable(string $sessionId, Response $response, SseHeldOpenState $state): void
     {
-        if (!$this->workerTables()->canRouteCrossWorker()) {
+        $tables = $this->workerTables();
+        if (!$tables->canRouteCrossWorker()) {
             return;
         }
-
-        $tables = $this->workerTables();
-        $consumed = [];
 
         foreach ($tables->readDeliveriesFor($tables->currentWorkerId(), $sessionId) as $row) {
             $data = SseFrameFactory::decodeQueued($row['payload']);
             if ($data === null) {
                 continue;
             }
-
-            // Track R · R4 — catch a control marker on the cross-worker
-            // Swoole-table fallback (no-Redis path). The owning worker W
-            // self-selects via the worker_id match in the read above, so
-            // the tier-2 context resolves locally here.
-            $ctrl = $this->handleControlFrame($sessionId, $response, $data);
-            if ($ctrl === self::CTRL_HANDLED_CLOSE) {
-                $consumed[] = $row['key'];
-                $state->close();
-                break;
+            if (!$state->recordTableWrite($this->pass($sessionId, $response, $data, $state), time())) {
+                return; // the row stays, and those behind it: read again a tick from now, or by the newer connection
             }
-            if ($ctrl === self::CTRL_HANDLED_CONTINUE) {
-                $consumed[] = $row['key'];
-                $state->markWritten(time());
-                continue;
-            }
-
-            if ($state->recordTableWrite($this->writeSse($response, $data), time())) { // refused: the row stays, read again a tick from now
-                $consumed[] = $row['key'];
-                if ($this->shouldCloseAfterPayload($data)) {
-                    $state->close();
-                    break;
-                }
-            }
-        }
-
-        foreach ($consumed as $key) {
-            $tables->deleteDelivery($key);
+            $tables->deleteDelivery($row['key']);
         }
     }
 
@@ -1020,9 +1023,10 @@ final class SseServer implements FeedStreamSinkInterface
             }
         }
 
+        $state = null;
         try {
             $this->runtime()->wakeSubscriber?->ensureRunning();
-            $this->runHeldOpenLoop($sessionId, $request, $response, '');
+            $state = $this->runHeldOpenLoop($sessionId, $request, $response, '');
         } finally {
             if ($coordinator !== null && $record !== null && $context !== null) {
                 try {
@@ -1036,7 +1040,7 @@ final class SseServer implements FeedStreamSinkInterface
                     ]);
                 }
             }
-            $close();
+            $close($state);
         }
     }
 
@@ -1049,57 +1053,35 @@ final class SseServer implements FeedStreamSinkInterface
         return $this->runtime()->deferredBlockOrchestrator;
     }
 
-    private function drainRedisQueueForSession(string $sessionId, Response $response): bool
+    private function drainRedisQueueForSession(string $sessionId, Response $response, SseHeldOpenState $state): void
     {
         $queue = $this->redisSessionQueue();
         if (!$queue->isAvailable()) {
-            return false;
+            return;
         }
 
-        while (true) {
+        while ($this->mayTake($sessionId, $response, $state)) {
             $popped = $queue->pop($sessionId);
             if (!$popped['ok']) {
                 $this->sessionRegistry()->retryRedisSoon($sessionId); // the wake was spent on a pop that failed: ask again in a tick
-                return false;
-            }
 
+                return;
+            }
             $raw = $popped['raw'];
             if (!is_string($raw)) {
-                break;
+                return;
             }
 
-            $data = SseFrameFactory::decodeQueued((string) $raw);
-            if ($data === null) {
-                continue;
-            }
+            $data = SseFrameFactory::decodeQueued($raw);
+            if ($data !== null && !$this->pass($sessionId, $response, $data, $state)) {
+                if (!$queue->pushRaw($sessionId, $raw)) { // back to the head, for the stream that comes next
+                    $this->park($sessionId, $data); // which reads what is parked before what Redis holds
+                }
+                $state->close();
 
-            // Track R · R4 — catch a control marker on the session-addressed Redis
-            // queue: the canonical X→W seam (§C.4). A non-owner worker X RPUSHed
-            // the `{__ctrl:rerun}` here; the OWNING worker W drains it on its tick
-            // and resolves its worker-local tier-2 context. A miss (drained on a
-            // worker without the tier-2 record) is the safe no-op edge.
-            $ctrl = $this->handleControlFrame($sessionId, $response, $data);
-            if ($ctrl === self::CTRL_HANDLED_CLOSE) {
-                return true;
-            }
-            if ($ctrl === self::CTRL_HANDLED_CONTINUE) {
-                continue;
-            }
-
-            if (!$this->writeSse($response, $data)) {
-                // The socket rejected a frame we had already popped — put it back
-                // so a reconnecting subscriber still gets it.
-                $queue->pushRaw($sessionId, $raw);
-
-                return true;
-            }
-
-            if ($this->shouldCloseAfterPayload($data)) {
-                return true;
+                return;
             }
         }
-
-        return false;
     }
 
     /** @param array<string, mixed> $data */
@@ -1215,12 +1197,6 @@ final class SseServer implements FeedStreamSinkInterface
         );
     }
 
-    /** @param array<string, mixed> $data */
-    private function shouldCloseAfterPayload(array $data): bool
-    {
-        return $this->transportModePolicy()->shouldCloseAfterPayload($data);
-    }
-
     /**
      * Deliver payload to session.
      * Paths: same-worker queue -> Redis queue (cross-worker/server) -> Swoole Tables fallback -> pendingTable -> buffer.
@@ -1248,15 +1224,24 @@ final class SseServer implements FeedStreamSinkInterface
             return;
         }
 
-        // Fallback: Swoole tables (single server only). Hand the frame to the
-        // worker that owns the socket — unless that is this worker, in which case
-        // the session is gone and the frame belongs in the pending queue.
+        $this->park($sessionId, $data);
+    }
+
+    /**
+     * Without Redis: the Swoole tables, of a single server only. The frame goes to the worker that
+     * holds the session, this one too: a held stream looks nowhere else, and may have replaced the
+     * one that leaves the frame. With no such worker it waits for the page's next connection.
+     *
+     * @param array<string, mixed> $data
+     */
+    private function park(string $sessionId, array $data): void
+    {
         $tables = $this->workerTables();
         if ($tables->canRouteCrossWorker()) {
             $targetWorkerId = $tables->ownerWorkerId($sessionId);
-            // Owned elsewhere: a frame a full table refuses is dropped and said, not parked
-            // where only a reconnect reads it, after the frames that followed it.
-            if ($targetWorkerId !== null && $targetWorkerId !== $tables->currentWorkerId()) {
+            // A frame a full table refuses is dropped and said, not parked where only a
+            // reconnect reads it, after the frames that followed it.
+            if ($targetWorkerId !== null) {
                 $tables->queueForWorker($sessionId, $targetWorkerId, $data);
 
                 return;
@@ -1840,7 +1825,7 @@ final class SseServer implements FeedStreamSinkInterface
         //     return $delivered;
     }
 
-    private function closeSession(string $sessionId, Response $response): void
+    private function closeSession(string $sessionId, Response $response, ?SseHeldOpenState $state = null): void
     {
         // This handler owns the response lifecycle end-to-end. SseKissHandler
         // marks the framework ResourceResponse as alreadySent so the emitter
@@ -1857,25 +1842,31 @@ final class SseServer implements FeedStreamSinkInterface
         // Asked again: the reap can yield on Redis, and a reconnect may land meanwhile.
         $nowSupersededAt = $this->workerTables()->supersededAt($sessionId, $response);
         $ownsLocalState = $nowSupersededAt === null || $this->sessionRegistry()->isOpenWith($sessionId, $response);
-        // Still-queued payloads go to the Redis queue a reconnect drains — taken now, before the next Redis yield, or a reconnect landing in it inherits them as well.
+        // Still-queued payloads go where a reconnect looks — taken now, before the next Redis yield, or a reconnect landing in it inherits them as well.
         $handOff = $ownsLocalState ? $this->sessionRegistry()->takeQueued($sessionId) : [];
+        if ($ownsLocalState) {
+            // With its queue, before that yield too: deliver() would go on filling a queue nobody writes from.
+            $this->sessionRegistry()->closeUnlessReplaced($sessionId, $response);
+        }
         if ($nowSupersededAt !== null && $ownsLocalState) {
             // The new connection is on another worker: its renewed ids' re-run contexts here are stale.
             $this->runtime()->connectCoordinator?->releaseLocalContexts($sessionId, $nowSupersededAt);
         }
         // Always: a same-worker reconnect replaced the registry entry, yet the old live loop runs on; the cutoff spares the new one's.
         $this->cancelSessionCoroutines($sessionId, $nowSupersededAt);
+        $this->leaveForNext($sessionId, $handOff); // first: what comes from now on is newer
         if ($nowSupersededAt === null && $supersededAt === null) {
             $this->removeSessionWorkerMapping($sessionId, $response);
             $this->unregisterAuthenticatedSession($sessionId, $response);
         }
         $this->connectionLimiter()->release($sessionId, $response);
-        if ($ownsLocalState) {
-            $this->redisSessionQueue()->push($sessionId, $handOff); // an empty hand-off never reaches Redis
-            // The requeue can yield on Redis: a same-worker reconnect landing meanwhile owns the entry and the coroutines it starts.
-            $this->sessionRegistry()->closeUnlessReplaced($sessionId, $response);
-        }
+        // Asked once more: the requeue can yield on Redis, and a reconnect landing meanwhile owns the coroutines it starts.
         $this->sessionCoroutines()->forget($sessionId, $this->workerTables()->supersededAt($sessionId, $response) ?? $nowSupersededAt);
+        foreach ($state?->lastFrames() ?? [] as [$frame, $delivered]) {
+            if (!$this->writeSse($response, $frame) && $delivered) {
+                $this->deliver($sessionId, $frame); // kept like any other the page did not take
+            }
+        }
         @$response->end();
     }
 

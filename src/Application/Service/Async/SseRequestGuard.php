@@ -6,6 +6,7 @@ namespace Semitexa\Ssr\Application\Service\Async;
 
 use Semitexa\Core\Http\ClientIp;
 use Semitexa\Core\Request as CoreRequest;
+use Semitexa\Core\RequestFactory;
 use Semitexa\Core\Support\Row;
 use Swoole\Http\Request;
 use Swoole\Http\Response;
@@ -54,15 +55,8 @@ final class SseRequestGuard
      */
     public function isSameOriginRequest(Request $request): bool
     {
-        $header = [];
-        if (is_array($request->header)) {
-            foreach ($request->header as $key => $value) {
-                if (is_string($key) && (is_scalar($value) || $value === null)) {
-                    $header[strtolower($key)] = (string) $value;
-                }
-            }
-        }
-
+        $lines = array_change_key_case(is_array($request->header) ? $request->header : []);
+        $header = RequestFactory::headers($lines);
         $host = trim($header['host'] ?? '');
         if ($host === '') {
             return false;
@@ -70,6 +64,10 @@ final class SseRequestGuard
 
         $matched = false;
         foreach (['origin', 'referer'] as $headerName) {
+            // One that came twice is a list. Joined, the first of the two would be read: whose page asks nobody can say.
+            if (is_array($lines[$headerName] ?? null)) {
+                return false;
+            }
             $value = trim($header[$headerName] ?? '');
             if ($value === '') {
                 continue;
@@ -106,8 +104,7 @@ final class SseRequestGuard
     public function resolveClientIp(Request $request): string
     {
         $server = is_array($request->server) ? $request->server : [];
-        $headers = is_array($request->header) ? $request->header : [];
-        $forwarded = $headers['x-forwarded-for'] ?? null;
+        $forwarded = RequestFactory::headers($request->header)['x-forwarded-for'] ?? null;
         // The client, not the peer: behind a reverse proxy the peer is every
         // visitor at once, so SSE_MAX_CONN_PER_IP keyed on it let a few idle
         // anonymous streams turn everyone away. ClientIp reads X-Forwarded-For
@@ -117,7 +114,7 @@ final class SseRequestGuard
         $ip = trim(ClientIp::of(new CoreRequest(
             'GET',
             '/',
-            is_string($forwarded) ? ['x-forwarded-for' => $forwarded] : [],
+            $forwarded !== null ? ['x-forwarded-for' => $forwarded] : [],
             [],
             [],
             ['remote_addr' => Row::of($server)->string('remote_addr')],

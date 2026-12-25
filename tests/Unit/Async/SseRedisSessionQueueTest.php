@@ -107,6 +107,18 @@ final class SseRedisSessionQueueTest extends TestCase
         self::assertFalse($this->queue()->tryPush('sess-1', ['type' => 'ui.patch']));
     }
 
+    /** What a closing stream leaves for the page's next one: it goes to the tables then. */
+    #[Test]
+    public function a_flush_reports_failure_so_the_caller_can_fall_back(): void
+    {
+        $commands = [];
+
+        self::assertFalse($this->queue()->push('sess-1', [['type' => 'ui.patch']]));
+        self::assertFalse(self::recordingQueue($commands, failCommand: 'RPUSH')->push('sess-1', [['type' => 'ui.patch']]));
+        self::assertTrue(self::recordingQueue($commands)->push('sess-1', [['type' => 'ui.patch']]));
+        self::assertTrue($this->queue()->push('sess-1', []), 'there was nothing to take');
+    }
+
     #[Test]
     public function a_pop_without_redis_reports_stop_rather_than_empty(): void
     {

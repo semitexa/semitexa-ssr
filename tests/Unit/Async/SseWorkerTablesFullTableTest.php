@@ -111,9 +111,31 @@ final class SseWorkerTablesFullTableTest extends TestCase
 
         self::assertTrue($tables->queuePending('sse_new', ['n' => 2]));
         self::assertFalse($tables->pendingWasFull());
-        self::assertSame([], $tables->takePendingFor('sse_gone'));
-        self::assertSame(['{"n":1}'], $tables->takePendingFor('sse_soon'), 'a session may still come for this one');
-        self::assertSame(['{"n":2}'], $tables->takePendingFor('sse_new'));
+        self::assertSame([], $tables->takeWaitingFor('sse_gone'));
+        self::assertSame(['{"n":1}'], $tables->takeWaitingFor('sse_soon'), 'a session may still come for this one');
+        self::assertSame(['{"n":2}'], $tables->takeWaitingFor('sse_new'));
+    }
+
+    /** The same in the other table: a frame for a page that was closed before its worker read it. */
+    #[Test]
+    public function a_full_deliver_table_drops_the_frames_nobody_read(): void
+    {
+        $deliver = self::table(['session_id' => 32, 'worker_id' => 0, 'payload' => 64]);
+        $sender = $this->tables($deliver, null, 1);
+        $target = $this->tables($deliver, null, 0);
+        self::assertTrue($sender->queueForWorker('sse_soon', 0, ['n' => 1]));
+        $stored = 0;
+        for ($i = 0; $i < 5_000; $i++) {
+            $stored += (int) @$deliver->set('d_' . sprintf('%08x', time() - 3600) . sprintf('%05x', $i) . '.1', ['session_id' => 'sse_gone', 'worker_id' => 0, 'payload' => '{}']);
+        }
+        self::assertGreaterThan(20, $stored);
+        self::assertSame($stored + 2, $deliver->count(), 'full, with the one frame and the signal row');
+
+        self::assertTrue($sender->queueForWorker('sse_new', 0, ['n' => 2]));
+        self::assertSame([], $target->readDeliveriesFor(0, 'sse_gone'));
+        self::assertSame(['{"n":1}'], array_column($target->readDeliveriesFor(0, 'sse_soon'), 'payload'), 'this one may still be read');
+        self::assertSame(['{"n":2}'], array_column($target->readDeliveriesFor(0, 'sse_new'), 'payload'));
+        self::assertSame(2, $target->deliverySignal(), 'the signal row is no frame');
     }
 
     /**

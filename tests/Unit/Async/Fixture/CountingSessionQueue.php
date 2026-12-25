@@ -7,15 +7,21 @@ namespace Semitexa\Ssr\Tests\Unit\Async\Fixture;
 use Semitexa\Ssr\Domain\Contract\SseSessionQueueInterface;
 
 /**
- * A session queue with no Redis behind it: always available, holds the encoded
- * frames a test puts in it, and counts how often it is asked for one.
+ * A session queue with no Redis behind it: holds the encoded frames a test or
+ * the server puts in it, and counts how often it is asked for one.
  */
 final class CountingSessionQueue implements SseSessionQueueInterface
 {
     public int $pops = 0;
 
+    /** False: there is no store, as on a server without Redis. */
+    public bool $stores = true;
+
     /** How many of the next pops fail, as they do with the breaker open or the pool exhausted. */
     public int $failNextPops = 0;
+
+    /** From this pop on every one fails, as when Redis goes away in the middle of a drain. */
+    public ?int $failFromPop = null;
 
     /** @var array<string, list<string>> */
     public array $frames = [];
@@ -40,21 +46,30 @@ final class CountingSessionQueue implements SseSessionQueueInterface
 
     public function isAvailable(): bool
     {
-        return true;
+        return $this->stores;
     }
 
-    public function push(string $sessionId, array $payloads): void
+    public function push(string $sessionId, array $payloads): bool
     {
+        foreach ($payloads as $data) {
+            $this->tryPush($sessionId, (array) $data);
+        }
+
+        return $this->stores || $payloads === [];
     }
 
     public function tryPush(string $sessionId, array $data): bool
     {
-        return true;
+        if ($this->stores) {
+            $this->frames[$sessionId][] = json_encode($data, JSON_THROW_ON_ERROR);
+        }
+
+        return $this->stores;
     }
 
     public function pushRaw(string $sessionId, string $raw): void
     {
-        $this->frames[$sessionId][] = $raw;
+        $this->frames[$sessionId] = [$raw, ...$this->frames[$sessionId] ?? []];
     }
 
     public function pop(string $sessionId): array
@@ -63,6 +78,9 @@ final class CountingSessionQueue implements SseSessionQueueInterface
         if ($this->failNextPops > 0) {
             $this->failNextPops--;
 
+            return ['ok' => false, 'raw' => null];
+        }
+        if ($this->failFromPop !== null && $this->pops >= $this->failFromPop) {
             return ['ok' => false, 'raw' => null];
         }
         $frames = $this->frames[$sessionId] ?? [];

@@ -47,6 +47,29 @@ final class SseHeldOpenStateTest extends TestCase
         self::assertTrue($state->isClosed(), 'a later write must not resurrect a closed connection');
     }
 
+    #[Test]
+    public function the_frames_a_stream_ends_with_are_kept_in_their_order(): void
+    {
+        $state = new SseHeldOpenState('user-1', self::T0);
+
+        self::assertFalse($state->keptForLast(['type' => 'ui.patch']));
+        self::assertFalse($state->keptForLast(['type' => 'done', 'live' => true]), 'the stream stays open after this one');
+        self::assertFalse($state->isClosed());
+        self::assertTrue($state->goesOn());
+        self::assertSame([], $state->lastFrames());
+
+        self::assertTrue($state->keptForLast(['type' => 'done']));
+        self::assertTrue($state->isClosed());
+        self::assertTrue($state->goesOn(), 'what waits goes out before it');
+        $state->closeWith(['event' => 'close', 'reason' => 'drain_complete']);
+
+        self::assertSame([[['type' => 'done'], true], [['event' => 'close', 'reason' => 'drain_complete'], false]], $state->lastFrames());
+
+        $state->close();
+        self::assertFalse($state->goesOn(), 'cut short');
+        self::assertCount(2, $state->lastFrames());
+    }
+
     // ---- connection age cap ------------------------------------------------
 
     #[Test]

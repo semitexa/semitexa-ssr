@@ -57,9 +57,10 @@ final class SseWorkerTables
     private const LOCK_WAIT_SECONDS = 0.1;
 
     /** A session that connects later than this renders its page anew. */
-    private const PENDING_KEPT_SECONDS = 600;
+    private const FRAMES_KEPT_SECONDS = 600;
 
-    private int $pendingSweptAt = 0;
+    /** @var array<string, int> when each table was last swept, by the prefix of its frames' keys */
+    private array $sweptAt = [];
 
     /** Releases a lock timeout deferred, kept per worker; past this the oldest stays stale. */
     private const MAX_DEFERRED_RELEASES = 1024;
@@ -320,16 +321,14 @@ final class SseWorkerTables
         // after the frame never needs a row the full table cannot give: a
         // frame parked with no signal moved is one its worker never reads.
         $signal = self::DELIVERY_SIGNAL_PREFIX . $targetWorkerId;
-        if (!$this->deliver->exists($signal)) {
-            @$this->deliver->incr($signal, 'worker_id', 0);
-        }
-        if (!$this->deliver->exists($signal)
-            || !@$this->deliver->set(uniqid('d_', true), [
-                'session_id' => $sessionId,
-                'worker_id' => $targetWorkerId,
-                'payload' => $payload,
-            ])
-        ) {
+        $row = ['session_id' => $sessionId, 'worker_id' => $targetWorkerId, 'payload' => $payload];
+        do {
+            if (!$this->deliver->exists($signal)) {
+                @$this->deliver->incr($signal, 'worker_id', 0);
+            }
+            $parked = $this->deliver->exists($signal) && @$this->deliver->set(uniqid('d_', true), $row);
+        } while (!$parked && $this->forgetOld($this->deliver, 'd_'));
+        if (!$parked) {
             $this->saidFull('deliver');
 
             return false;
@@ -400,10 +399,9 @@ final class SseWorkerTables
         }
 
         $row = ['session_id' => $sessionId, 'payload' => $payload];
-        $held = @$this->pending->set(uniqid('p_', true), $row);
-        if (!$held && $this->forgetOldPending()) {
+        do {
             $held = @$this->pending->set(uniqid('p_', true), $row);
-        }
+        } while (!$held && $this->forgetOld($this->pending, 'p_'));
         if (!$held) {
             $this->saidFull('pending');
             // After the log, which may yield: set last, nothing runs before deliver() reads it.
@@ -422,21 +420,21 @@ final class SseWorkerTables
      *
      * @return bool whether any row was freed
      */
-    private function forgetOldPending(): bool
+    private function forgetOld(Table $table, string $prefix): bool
     {
         $now = time();
-        if ($this->pending === null || $now === $this->pendingSweptAt) {
+        if ($now === ($this->sweptAt[$prefix] ?? null)) {
             return false;
         }
-        $this->pendingSweptAt = $now;
+        $this->sweptAt[$prefix] = $now;
         $old = [];
-        foreach ($this->pending as $key => $row) {
-            if (is_string($key) && hexdec(substr($key, 2, 8)) < $now - self::PENDING_KEPT_SECONDS) {
+        foreach ($table as $key => $row) {
+            if (is_string($key) && str_starts_with($key, $prefix) && hexdec(substr($key, 2, 8)) < $now - self::FRAMES_KEPT_SECONDS) {
                 $old[] = $key;
             }
         }
         foreach ($old as $key) {
-            $this->pending->del($key);
+            $table->del($key);
         }
 
         return $old !== [];
@@ -480,42 +478,30 @@ final class SseWorkerTables
     }
 
     /**
-     * Take every pending payload addressed to a session, deleting the rows.
+     * Take every payload that waits for a session's new connection, deleting the rows: the pending
+     * ones, and those parked for a worker, also for one that held the session before and reads them
+     * no more.
      *
-     * Take-all is right here, unlike {@see readDeliveriesFor()}: a pending row is
+     * Take-all is right here, unlike {@see readDeliveriesFor()}: a row is
      * consumed by the act of being handed to a connection that has just opened,
      * and a payload that fails to decode is dropped rather than left to be
      * re-read forever. Keys are not returned because the caller has nothing left
      * to do with them.
      *
-     * @return list<string> encoded payloads, in table order.
+     * @return list<string> encoded payloads, in the order they came
      */
-    public function takePendingFor(string $sessionId): array
+    public function takeWaitingFor(string $sessionId): array
     {
-        if ($this->pending === null) {
-            return [];
-        }
-
-        $keys = [];
         $payloads = [];
-        foreach ($this->pending as $key => $row) {
-            if (!is_array($row) || !is_scalar($key)) {
-                continue;
+        foreach (array_filter([$this->pending, $this->deliver]) as $table) {
+            foreach ($this->rowsOf($table, $sessionId) as $key => $row) {
+                $payloads[substr($key, 2)] = $row->string('payload');
+                $table->del($key);
             }
-            $values = Row::of($row);
-            if (trim($values->string('session_id')) !== $sessionId) {
-                continue;
-            }
-
-            $keys[] = (string) $key;
-            $payloads[] = $values->string('payload');
         }
+        ksort($payloads, SORT_STRING);
 
-        foreach ($keys as $key) {
-            $this->pending->del($key);
-        }
-
-        return $payloads;
+        return array_values($payloads);
     }
 
     /**
@@ -527,31 +513,36 @@ final class SseWorkerTables
      * closes mid-drain must leave everything after it untouched. A take-all API
      * would silently drop exactly those frames.
      *
-     * @return list<array{key: string, payload: string}>
+     * @return list<array{key: string, payload: string}> in the order they came
      */
     public function readDeliveriesFor(int $workerId, string $sessionId): array
     {
-        if ($this->deliver === null) {
-            return [];
-        }
-
         $rows = [];
-        foreach ($this->deliver as $key => $row) {
-            if (!is_array($row) || !is_scalar($key)) {
-                continue;
+        foreach ($this->rowsOf($this->deliver, $sessionId) as $key => $row) {
+            if ($row->int('worker_id', -1) === $workerId) {
+                $rows[] = ['key' => $key, 'payload' => $row->string('payload')];
             }
-
-            $values = Row::of($row);
-            if ($values->int('worker_id', -1) !== $workerId) {
-                continue;
-            }
-
-            if (trim($values->string('session_id')) !== $sessionId) {
-                continue;
-            }
-
-            $rows[] = ['key' => (string) $key, 'payload' => $values->string('payload')];
         }
+
+        return $rows;
+    }
+
+    /**
+     * The frames a table holds for a session, in the order they came: a table is read in the order of
+     * its keys' hashes, and a key is a uniqid(), which begins with the time it was made.
+     *
+     * @return array<string, Row> by key
+     */
+    private function rowsOf(?Table $table, string $sessionId): array
+    {
+        $rows = [];
+        foreach ($table ?? [] as $key => $row) {
+            $values = is_array($row) ? Row::of($row) : null;
+            if ($values !== null && is_string($key) && trim($values->string('session_id')) === $sessionId) {
+                $rows[$key] = $values;
+            }
+        }
+        ksort($rows, SORT_STRING);
 
         return $rows;
     }

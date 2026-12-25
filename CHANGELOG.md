@@ -5,6 +5,13 @@ Changes to `semitexa/ssr` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
+## Unreleased
+
+### Fixed
+- An answer that came in the moment a page's stream was closing could wait on the server until the page's next request, or be lost: a pressed button seemed to have done nothing. A stream says it is over only when the session has been given up, so the stream the page opens next finds what came too late. Nor does the old connection of a page that has just reconnected take updates from the new one.
+- Without Redis, updates that came from another worker process reached the page in any order: of two changes to one place the older could be drawn last. They come in the order they were sent, and what the page's last connection did not take waits for its next one, on whichever worker that is.
+- Without Redis, updates left behind by pages that were closed filled their shared table for good, and every later one from another worker was refused until a restart; when it is full, those older than ten minutes are dropped.
+
 ## 2026.12.25.0702 — 2026-12-25
 
 ### Fixed

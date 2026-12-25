@@ -20,13 +20,13 @@ interface SseSessionQueueInterface
 
     /**
      * Durability hook: flush undelivered worker-local payloads to the store on
-     * disconnect, so a reconnecting subscriber (possibly on another worker)
-     * drains them. A no-op without a store — in the single-server fallback the
-     * payloads are dropped, the pre-existing best-effort guarantee.
+     * disconnect, all at once, so a reconnecting subscriber (possibly on another
+     * worker) drains them.
      *
      * @param list<mixed> $payloads
+     * @return bool false when the store did not take them and the caller must fall back
      */
-    public function push(string $sessionId, array $payloads): void;
+    public function push(string $sessionId, array $payloads): bool;
 
     /**
      * Queue one frame for a session this worker does not hold.

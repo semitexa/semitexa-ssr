@@ -120,18 +120,17 @@ final class SseRedisSessionQueue implements SseSessionQueueInterface
     }
 
     /**
-     * Flush a worker-local queue to Redis on disconnect.
+     * Flush a worker-local queue to Redis on disconnect, reporting whether Redis
+     * took it, as {@see self::tryPush()} does.
      *
      * @param list<mixed> $payloads
      */
-    public function push(string $sessionId, array $payloads): void
+    public function push(string $sessionId, array $payloads): bool
     {
         $encoded = self::encode($payloads);
-        if ($encoded === []) {
-            return;
-        }
 
-        $this->write($sessionId, $encoded, 'Redis SSE durability requeue failed', ['count' => count($encoded)]);
+        return $encoded === []
+            || $this->write($sessionId, $encoded, 'Redis SSE durability requeue failed', ['count' => count($encoded)]);
     }
 
     /**
@@ -431,11 +430,11 @@ final class SseRedisSessionQueue implements SseSessionQueueInterface
      * @param list<string> $encoded
      * @param array<string, mixed> $logContext
      */
-    private function write(string $sessionId, array $encoded, string $errorMessage, array $logContext = [], bool $atHead = false): void
+    private function write(string $sessionId, array $encoded, string $errorMessage, array $logContext = [], bool $atHead = false): bool
     {
         $pool = $this->pool->get();
         if ($pool === null) {
-            return;
+            return false;
         }
 
         try {
@@ -446,8 +445,10 @@ final class SseRedisSessionQueue implements SseSessionQueueInterface
         } catch (\Throwable $e) {
             self::reportFailure($errorMessage, $e, $logContext + ['session_id' => $sessionId]);
 
-            return;
+            return false;
         }
+
+        return true;
     }
 
     /**

@@ -23,6 +23,11 @@ final class SseHeldOpenState
 {
     private bool $closed = false;
 
+    private bool $cut = false;
+
+    /** @var list<array{array<string, mixed>, bool}> */
+    private array $lastFrames = [];
+
     /**
      * When something last reached the client. Seeded from the `connected` frame
      * the caller has already written, so the first heartbeat is measured from
@@ -52,6 +57,7 @@ final class SseHeldOpenState
     public function __construct(
         private string $authenticatedUserId,
         private readonly int $startedAt,
+        private readonly SseTransportModePolicy $policy = new SseTransportModePolicy(),
     ) {
         $this->lastWriteAt = $startedAt;
         $this->lastAuthTouchAt = $startedAt;
@@ -64,7 +70,49 @@ final class SseHeldOpenState
 
     public function close(): void
     {
+        $this->closed = $this->cut = true;
+    }
+
+    /**
+     * End the stream with a frame that tells the page it is over. It is not written
+     * now but last, once the session is given up: the page may stop reading, or open
+     * its next stream, on it. By then everything else has to be out, and whatever
+     * came too late for this stream where the next one looks.
+     *
+     * @param array<string, mixed> $frame
+     * @param bool $delivered it came for the page; else it is the stream's own word, and nobody's after it
+     */
+    public function closeWith(array $frame, bool $delivered = false): void
+    {
+        $this->lastFrames[] = [$frame, $delivered];
         $this->closed = true;
+    }
+
+    /**
+     * Whether a delivered frame is one the stream ends with. It is kept for last then.
+     *
+     * @param array<string, mixed> $frame
+     */
+    public function keptForLast(array $frame): bool
+    {
+        if (!$this->policy->shouldCloseAfterPayload($frame)) {
+            return false;
+        }
+        $this->closeWith($frame, true);
+
+        return true;
+    }
+
+    /** @return list<array{array<string, mixed>, bool}> each with whether it was delivered; none when the stream ends without a word */
+    public function lastFrames(): array
+    {
+        return $this->lastFrames;
+    }
+
+    /** Whether what waits is still written: the frame a stream ends with goes out after it, {@see close()} cuts it short. */
+    public function goesOn(): bool
+    {
+        return !$this->cut;
     }
 
     public function authenticatedUserId(): string

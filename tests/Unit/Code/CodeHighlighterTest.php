@@ -167,11 +167,10 @@ final class CodeHighlighterTest extends TestCase
     public function a_letter_is_no_end_of_a_line(string $source): void
     {
         $highlighter = new CodeHighlighter();
+        $html = (string) $highlighter->highlightPhp($source);
 
-        self::assertSame(
-            (string) $highlighter->highlightPhp(str_replace('х', 'й', $source)),
-            str_replace('х', 'й', (string) $highlighter->highlightPhp($source)),
-        );
+        self::assertSame($source, html_entity_decode(strip_tags($html), ENT_QUOTES | ENT_HTML5));
+        self::assertSame((string) $highlighter->highlightPhp(str_replace('х', 'й', $source)), str_replace('х', 'й', $html));
     }
 
     #[Test]

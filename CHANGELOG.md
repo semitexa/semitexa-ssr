@@ -11,6 +11,7 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 - An answer that came in the moment a page's stream was closing could wait on the server until the page's next request, or be lost: a pressed button seemed to have done nothing. A stream says it is over only when the session has been given up, so the stream the page opens next finds what came too late. Nor does the old connection of a page that has just reconnected take updates from the new one.
 - Without Redis, updates that came from another worker process reached the page in any order: of two changes to one place the older could be drawn last. They come in the order they were sent, and what the page's last connection did not take waits for its next one, on whichever worker that is.
 - Without Redis, updates left behind by pages that were closed filled their shared table for good, and every later one from another worker was refused until a restart; when it is full, those older than ten minutes are dropped.
+- Behind a proxy that adds an `X-Forwarded-For` line of its own to one the visitor sent, a visitor's stream counted against the proxy's address: such visitors shared one `SSE_MAX_CONN_PER_IP`. Each counts for themselves now. A stream asked for with two `Origin` lines is refused as another site's; it was judged by its `Referer` alone.
 
 ## 2026.12.25.0702 — 2026-12-25
 

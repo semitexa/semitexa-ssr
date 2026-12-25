@@ -30,7 +30,7 @@ final class SseRequestGuardTest extends TestCase
     }
 
     /**
-     * @return iterable<string, array{0: array<string, string>, 1: bool, 2: string}>
+     * @return iterable<string, array{0: array<string, string|list<string>>, 1: bool, 2: string}>
      */
     public static function sameOriginCases(): iterable
     {
@@ -50,6 +50,12 @@ final class SseRequestGuardTest extends TestCase
             ['host' => 'app.test:9502', 'origin' => 'https://app.test:9502'],
             true,
             'the local dev case — host:port must compare equal',
+        ];
+
+        yield 'one of two origins' => [
+            ['host' => 'app.test', 'origin' => ['https://app.test', 'https://evil.test'], 'referer' => 'https://app.test/dashboard'],
+            false,
+            'Swoole gives a header that came twice as a list; it is not a missing one',
         ];
 
         yield 'header case is irrelevant' => [
@@ -162,6 +168,18 @@ final class SseRequestGuardTest extends TestCase
 
             self::assertSame('203.0.113.7', (new SseRequestGuard())->resolveClientIp($first));
             self::assertSame('198.51.100.23', (new SseRequestGuard())->resolveClientIp($second), 'two clients of one proxy are two keys');
+        });
+    }
+
+    /** Swoole gives a header that came in two lines as a list: the client's own, and the one the proxy added. */
+    #[Test]
+    public function a_client_that_forwards_itself_does_not_share_the_proxy_s_key(): void
+    {
+        $this->withTrustedProxies('10.0.0.1', function (): void {
+            $request = self::request(['x-forwarded-for' => ['10.0.0.1', '203.0.113.7']]);
+            $request->server = ['remote_addr' => '10.0.0.1'];
+
+            self::assertSame('203.0.113.7', (new SseRequestGuard())->resolveClientIp($request));
         });
     }
 

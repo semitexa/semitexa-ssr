@@ -147,6 +147,33 @@ final class CodeHighlighterTest extends TestCase
         self::assertStringContainsString('semitexa/ssr', $html);
     }
 
+    /** @return array<string, array{string}> */
+    public static function textsWithAWordThatEndsInKha(): array
+    {
+        return [
+            'a variable in a shell comment' => ["# Очистити кеш у змінних \$HOME\nbin/semitexa cache:clear"],
+            'a path in a sentence' => ['Файл на дисках var/log/app.log'],
+            'a setting in a PHP comment' => ["/* Для інших APP_ENV=prod\n\n   решта */\n\$total = 1;"],
+            'a path in a PHP comment' => ["/* Лежить у папках var/log\n\n   решта */\n\$total = 1;"],
+        ];
+    }
+
+    /**
+     * «х» ends in the byte 85, which \R without /u takes for the end of a
+     * line: a shell block with such a comment lost its colours. «й» does not.
+     */
+    #[Test]
+    #[DataProvider('textsWithAWordThatEndsInKha')]
+    public function a_letter_is_no_end_of_a_line(string $source): void
+    {
+        $highlighter = new CodeHighlighter();
+
+        self::assertSame(
+            (string) $highlighter->highlightPhp(str_replace('х', 'й', $source)),
+            str_replace('х', 'й', (string) $highlighter->highlightPhp($source)),
+        );
+    }
+
     #[Test]
     public function a_snippet_is_highlighted_the_same_way_as_a_block(): void
     {

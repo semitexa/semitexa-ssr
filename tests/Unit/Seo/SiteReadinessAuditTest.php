@@ -154,6 +154,19 @@ final class SiteReadinessAuditTest extends TestCase
         $this->assertStringContainsString('User-agent * is disallowed from /', $robots->detail);
     }
 
+    /** Without /u, \R ends a line inside «х»: what a comment says after it counted as a rule. */
+    #[Test]
+    public function a_comment_in_robots_txt_closes_nothing(): void
+    {
+        $signals = $this->audit([
+            '/robots.txt' => new ProbeResponse(200, 'text/plain', "User-agent: *\r\n# Не для всіх Disallow: /\r\nDisallow: /_feed\r\nSitemap: https://site.test/sitemap.xml\r\n"),
+            '/' => new ProbeResponse(200, 'text/html', self::HOME),
+        ], ['/']);
+
+        $robots = $this->find($signals, 'site', 'robots.txt');
+        $this->assertSame([ReadinessSignal::STATE_PRESENT, 'User-agent * may read /; 1 Sitemap line(s)'], [$robots->state, $robots->detail]);
+    }
+
     #[Test]
     public function a_sitemap_index_is_partial_and_its_children_are_not_audited_as_pages(): void
     {

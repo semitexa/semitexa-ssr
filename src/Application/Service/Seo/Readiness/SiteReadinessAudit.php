@@ -120,7 +120,7 @@ final class SiteReadinessAudit
         $previousWasAgent = false;
         $blocksRoot = false;
         $sitemaps = 0;
-        foreach (preg_split('/\R/', $response->body) ?: [] as $line) {
+        foreach (preg_split('/\r\n|\n|\r/', $response->body) ?: [] as $line) {
             $line = trim((string) preg_replace('/#.*$/', '', $line));
             if (stripos($line, 'user-agent:') === 0) {
                 $isStar = trim(substr($line, 11)) === '*';

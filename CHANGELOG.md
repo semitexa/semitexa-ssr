@@ -5,6 +5,11 @@ Changes to `semitexa/ssr` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
+## Unreleased
+
+### Fixed
+- A code block with a comment in Ukrainian or Polish could lose its colours, and the readiness check could read a comment of `robots.txt` as a rule and call the site closed: the second byte of letters like «х» or «ą» was taken for the end of a line.
+
 ## 2026.12.25.2139 — 2026-12-25
 
 ### Fixed

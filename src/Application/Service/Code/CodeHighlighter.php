@@ -430,12 +430,12 @@ final class CodeHighlighter
 
     private function looksLikePhp(string $source): bool
     {
-        return preg_match('/(^|\R)\s*(<\?php|#\[|final\s+class|class\s+\w+|interface\s+\w+|trait\s+\w+|enum\s+\w+|public\s+function|protected\s+\$|private\s+\$|return\s+\$|\$\w+)/m', $source) === 1;
+        return preg_match('/(^|[\r\n])\s*(<\?php|#\[|final\s+class|class\s+\w+|interface\s+\w+|trait\s+\w+|enum\s+\w+|public\s+function|protected\s+\$|private\s+\$|return\s+\$|\$\w+)/m', $source) === 1;
     }
 
     private function looksLikeShell(string $source): bool
     {
-        return preg_match('/(^|\R)\s*(curl\b|bin\/[A-Za-z0-9:_-]+|[A-Z][A-Z0-9_]*=|var\/[^\s]+|#\s)/m', $source) === 1;
+        return preg_match('/(^|[\r\n])\s*(curl\b|bin\/[A-Za-z0-9:_-]+|[A-Z][A-Z0-9_]*=|var\/[^\s]+|#\s)/m', $source) === 1;
     }
 
     private function looksLikeMixedShellAndPhp(string $source): bool
@@ -444,8 +444,8 @@ final class CodeHighlighter
             return false;
         }
 
-        return preg_match('/(^|\R)\s*[A-Z][A-Z0-9_]*=/', $source) === 1
-            || preg_match('/(^|\R)\s*(bin\/[A-Za-z0-9:_-]+|curl\b|var\/[^\s]+)/m', $source) === 1;
+        return preg_match('/(^|[\r\n])\s*[A-Z][A-Z0-9_]*=/', $source) === 1
+            || preg_match('/(^|[\r\n])\s*(bin\/[A-Za-z0-9:_-]+|curl\b|var\/[^\s]+)/m', $source) === 1;
     }
 
     private function highlightMixedShellAndPhp(string $source, int $mixedDepth = 0): Markup

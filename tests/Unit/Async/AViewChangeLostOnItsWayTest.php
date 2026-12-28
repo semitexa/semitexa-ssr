@@ -101,10 +101,11 @@ final class AViewChangeLostOnItsWayTest extends TestCase
         $sent = [];
         foreach ($frames as $row) {
             if (is_array($row) && ($row['session_id'] ?? null) === self::SESSION) {
-                $sent[] = (array) json_decode(Row::of($row)->string('payload'), true);
+                $sent[] = Row::of($row)->string('payload');
             }
         }
-        self::assertSame([3], array_column(array_column($sent, 'params'), 'page'));
+        self::assertCount(1, $sent, 'page 4 waits for the one page 3 sent');
+        self::assertSame([['page' => 4]], $this->shownBy($sent));
     }
 
     /** Its stream is on this worker, or there is none and no shared table to wait in. */
@@ -123,7 +124,7 @@ final class AViewChangeLostOnItsWayTest extends TestCase
         $server->submitViewChange(self::SESSION, ['page' => 2], self::GRID);
         $server->submitViewChange(self::SESSION, ['page' => 3], self::GRID);
 
-        self::assertSame([2], array_column(array_column([...$registry->queued(self::SESSION), ...$registry->buffered(self::SESSION)], 'params'), 'page'));
+        self::assertSame([SseControlFrame::viewChange(self::GRID)], [...$registry->queued(self::SESSION), ...$registry->buffered(self::SESSION)]);
         self::assertSame(3, $this->views->peek(self::GRID)['page'] ?? null);
     }
 
@@ -212,10 +213,34 @@ final class AViewChangeLostOnItsWayTest extends TestCase
         $server->submitViewChange(self::SESSION, ['page' => 2], $refused);
         $server->submitViewChange(self::SESSION, ['page' => 3], $refused);
 
-        $frames = $this->queue->frames[self::SESSION];
-        self::assertSame([['page' => 2], ['page' => 3]], $this->shownBy($frames));
-        SubscriptionDtoRegistry::set($refused, $context);
-        self::assertSame([['page' => 3]], $this->shownBy(array_reverse($frames)), 'the older one came last');
+        self::assertSame([['page' => 2], ['page' => 3]], $this->shownBy($this->queue->frames[self::SESSION]));
+    }
+
+    /** Sent right behind their subscribe, they find no one to hold them a row: each travels with its control, in order. */
+    #[Test]
+    public function views_asked_for_before_the_grid_is_attached_are_all_shown(): void
+    {
+        $context = SubscriptionDtoRegistry::get(self::GRID);
+        self::assertNotNull($context);
+        SubscriptionDtoRegistry::remove(self::GRID);
+        $server = $this->server();
+        $server->submitViewChange(self::SESSION, ['page' => 2], self::GRID);
+        $server->submitViewChange(self::SESSION, ['page' => 3], self::GRID);
+        SubscriptionDtoRegistry::set(self::GRID, $context);
+
+        self::assertSame([['page' => 2], ['page' => 3]], $this->shownBy($this->queue->frames[self::SESSION]));
+    }
+
+    /** It cannot travel, and its mark goes with the control: the next one is answered. */
+    #[Test]
+    public function a_view_that_does_not_encode_holds_up_no_later_one(): void
+    {
+        $server = $this->server();
+        $server->submitViewChange(self::SESSION, ['q' => "\xB1"], self::GRID);
+        self::assertSame([], $this->shownBy($this->queue->frames[self::SESSION]));
+
+        $server->submitViewChange(self::SESSION, ['q' => 'a'], self::GRID);
+        self::assertSame([['q' => 'a']], $this->shownBy(array_slice($this->queue->frames[self::SESSION], 1)));
     }
 
     /**

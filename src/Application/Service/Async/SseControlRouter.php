@@ -181,9 +181,10 @@ final class SseControlRouter
      * A view change: re-run with a FILTER-ONLY parameter override.
      *
      * The coalescer holds the latest view when several changes arrived in quick
-     * succession; the inline `params` are read when it has none: no coalescer
-     * is wired, or a consume() raced an unlocked submit() (see
-     * ViewChangeCoalescer::consume()). Note the asymmetry with re-run: `consume()` already
+     * succession. A control brings `params` of its own only when its view does not
+     * wait there: no coalescer is wired, nobody held the subscription yet, or there
+     * was no room. With neither, the view was shown already, by a control asked for
+     * after this one or before it. Note the asymmetry with re-run: `consume()` already
      * clears the pending mark, so there is nothing to clear afterwards.
      *
      * @param array<string, mixed> $data
@@ -206,12 +207,10 @@ final class SseControlRouter
         $override = $this->runtime->viewChangeCoalescer?->consume($streamingId);
         if ($override === null) {
             $inline = $data['params'] ?? null;
-            $override = is_array($inline) ? Row::keyedByName($inline) : [];
-            $at = Row::of($override)->int(SseControlFrame::VIEW_AT);
-            if ($at !== 0 && $at <= SubscriptionDtoRegistry::viewAskedAt($streamingId)) {
-                // Only late: the control asked for after it brought this view already, or a newer one.
+            if (!is_array($inline)) {
                 return SseControlFrame::HANDLED_CONTINUE;
             }
+            $override = Row::keyedByName($inline);
         }
 
         $context = SubscriptionDtoRegistry::get($streamingId);
@@ -232,9 +231,6 @@ final class SseControlRouter
 
             return SseControlFrame::HANDLED_CONTINUE;
         }
-
-        SubscriptionDtoRegistry::showsViewAskedAt($streamingId, Row::of($override)->int(SseControlFrame::VIEW_AT));
-        unset($override[SseControlFrame::VIEW_AT]);
 
         // A new view is a new page: sent whole, never as a patch.
         return $this->dispatchReRun($streamingId, $sessionId, $response, $context, $override, false);
@@ -400,9 +396,11 @@ final class SseControlRouter
      *    and every later view of that owner would coalesce into it.
      *
      * @param array<string, mixed> $params
+     * @param bool $waits set to whether the view waits in the slot; when it does not, the control is to bring it
      */
-    public function submitView(string $sessionId, string $streamingId, array $params): bool
+    public function submitView(string $sessionId, string $streamingId, array $params, bool &$waits = false): bool
     {
+        $waits = false;
         $owner = $this->ownerOf($streamingId);
         if ($owner === null) {
             return true;
@@ -413,7 +411,7 @@ final class SseControlRouter
             return false;
         }
 
-        return $this->runtime->viewChangeCoalescer?->submit($streamingId, $params) === true;
+        return $this->runtime->viewChangeCoalescer?->submit($streamingId, $params, $waits) === true;
     }
 
     /**

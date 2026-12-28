@@ -41,24 +41,9 @@ final class SubscriptionDtoRegistry
     /** @var array<string, ReRunContext> worker-local: streaming_id => live re-run state */
     private static array $entries = [];
 
-    /** @var array<string, int> worker-local: streaming_id => when the view it shows was asked for ({@see SseControlFrame::VIEW_AT}) */
-    private static array $viewsAskedAt = [];
-
     public static function set(string $streamingId, ReRunContext $context): void
     {
         self::$entries[$streamingId] = $context;
-        unset(self::$viewsAskedAt[$streamingId]);
-    }
-
-    public static function showsViewAskedAt(string $streamingId, int $at): void
-    {
-        self::$viewsAskedAt[$streamingId] = $at;
-    }
-
-    /** 0 while it shows the view it was subscribed with. */
-    public static function viewAskedAt(string $streamingId): int
-    {
-        return self::$viewsAskedAt[$streamingId] ?? 0;
     }
 
     public static function get(string $streamingId): ?ReRunContext
@@ -73,7 +58,7 @@ final class SubscriptionDtoRegistry
 
     public static function remove(string $streamingId): void
     {
-        unset(self::$entries[$streamingId], self::$viewsAskedAt[$streamingId]);
+        unset(self::$entries[$streamingId]);
     }
 
     /**
@@ -106,6 +91,5 @@ final class SubscriptionDtoRegistry
     public static function clear(): void
     {
         self::$entries = [];
-        self::$viewsAskedAt = [];
     }
 }

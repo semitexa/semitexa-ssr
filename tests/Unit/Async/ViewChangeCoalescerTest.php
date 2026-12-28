@@ -7,6 +7,7 @@ namespace Semitexa\Ssr\Tests\Unit\Async;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Ssr\Application\Service\Async\ViewChangeCoalescer;
+use Swoole\Table;
 
 /**
  * Intended Grid Model · Phase 2 (C2) — the view-change coalescer: "latest view
@@ -74,11 +75,35 @@ final class ViewChangeCoalescerTest extends TestCase
     {
         $coalescer = ViewChangeCoalescer::create(64);
         $table = (new \ReflectionProperty(ViewChangeCoalescer::class, 'table'))->getValue($coalescer);
-        // Unlocked, a consume() between a submit()'s set and incr leaves this.
+        // Unlocked, a consume() between a submit()'s set and incr leaves this for a moment.
         $table->incr('str_a', 'pending', 1);
 
-        self::assertNull($coalescer->consume('str_a'), 'the control carries the params inline');
+        self::assertNull($coalescer->consume('str_a'), 'there is no view to show');
         self::assertFalse($coalescer->isPending('str_a'));
+    }
+
+    /** Unlocked, a consume() that read the row before the view was there deletes it with the view. */
+    #[Test]
+    public function a_view_deleted_unread_is_put_back_for_the_control_that_is_sent(): void
+    {
+        $table = new class (64) extends Table {
+            public function incr(string $key, string $column, mixed $incrby = 1): int
+            {
+                $this->del($key);
+
+                return parent::incr($key, $column, $incrby);
+            }
+        };
+        $table->column('pending', Table::TYPE_INT, 8);
+        $table->column('since', Table::TYPE_INT, 8);
+        $table->column('params', Table::TYPE_STRING, 64);
+        $table->create();
+        $coalescer = new ViewChangeCoalescer($table);
+
+        $waits = false;
+        self::assertTrue($coalescer->submit('str_a', ['page' => 2], $waits));
+        self::assertTrue($waits, 'its control brings no view of its own');
+        self::assertSame(['page' => 2], $coalescer->consume('str_a'));
     }
 
     #[Test]

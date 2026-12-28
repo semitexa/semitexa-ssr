@@ -62,7 +62,7 @@ final class ViewChangeCoalescer
         'params' => 4096,
     ];
 
-    /** Shorter than {@see RerunCoalescer::PENDING_SECONDS}: a person waits for this one, and presses again. One that is late, not lost, brings nothing older back ({@see SubscriptionDtoRegistry::viewAskedAt()}). */
+    /** Shorter than {@see RerunCoalescer::PENDING_SECONDS}: a person waits for this one, and presses again. One that is late, not lost, finds its view shown and brings nothing back. */
     public const PENDING_SECONDS = 5;
 
     /**
@@ -114,6 +114,7 @@ final class ViewChangeCoalescer
      * latest view (overwrite) and atomically gate the enqueue.
      *
      * @param array<string, mixed> $params the command's new view params
+     * @param bool $waits set to whether they wait here; false when the table had no room for them
      * @return bool TRUE only for the command that transitions the stream from "no
      *              pending view-change" to "one pending" (counter 0→1) — the caller
      *              that should enqueue exactly one `{__ctrl:viewchange}` control.
@@ -122,7 +123,7 @@ final class ViewChangeCoalescer
      *              params still overwrote the slot, so the LATEST view wins) and MUST
      *              NOT enqueue another control.
      */
-    public function submit(string $streamingId, array $params): bool
+    public function submit(string $streamingId, array $params, bool &$waits = false): bool
     {
         $key = $this->key($streamingId);
 
@@ -131,17 +132,22 @@ final class ViewChangeCoalescer
         // a pending >= 1 row is only ever made by the incr that returns 1, whose
         // caller enqueues the control that will consume it. Even unlocked (a
         // lock timeout), a consume() between the two cannot leave a pending row
-        // with no control in flight; the lock keeps the LATEST params exact.
+        // with no control in flight. It may delete the params unread, so they are
+        // put back for that control; the lock keeps the LATEST ones exact.
         $params = self::encode($params);
         $now = $this->clock === null ? time() : ($this->clock)();
 
-        return $this->exclusively(function () use ($key, $params, $now): bool {
+        return $this->exclusively(function () use ($key, $params, $now, &$waits): bool {
             // No row reads as a mark of long ago. Nor is there one when the table is full, where
             // set() and incr() warn: one re-run too many is better than none.
             $old = $now - $this->number($key, 'since') >= self::PENDING_SECONDS;
-            @$this->table->set($key, ['params' => $params] + ($old ? ['since' => $now] : []));
+            $waits = @$this->table->set($key, ['params' => $params] + ($old ? ['since' => $now] : []));
+            $first = (int) @$this->table->incr($key, 'pending', 1) === 1;
+            if ($first && $this->table->get($key, 'params') === '') {
+                $waits = @$this->table->set($key, ['params' => $params]);
+            }
 
-            return (int) @$this->table->incr($key, 'pending', 1) === 1 || $old;
+            return $first || $old;
         });
     }
 
@@ -168,8 +174,8 @@ final class ViewChangeCoalescer
      * (re-arming the next burst). Called by the loop branch (R4) when it drains a
      * `{__ctrl:viewchange}` control. Returns null when nothing is pending (the
      * decisive cross-worker / torn-down edge — a safe no-op re-run is skipped),
-     * and when the row holds no params (a consume() raced an unlocked submit();
-     * the control carries that command's params inline).
+     * and when the row holds no params (they did not encode, or this raced an
+     * unlocked submit(), which puts them back for its own control).
      *
      * @return array<string, mixed>|null
      */
@@ -188,9 +194,7 @@ final class ViewChangeCoalescer
         if (!is_array($row)) {
             return null;
         }
-        // A row the gate made alone: run unlocked, a consume() took the params
-        // between a submit()'s set and its incr. That submit's control carries
-        // its params inline; null sends the caller to them.
+        // A row the gate made alone, see submit(): there is no view here to show.
         $params = Row::of($row)->string('params');
         if ($params === '') {
             return null;

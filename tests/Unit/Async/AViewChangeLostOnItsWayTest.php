@@ -1,0 +1,256 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Ssr\Tests\Unit\Async;
+
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\Attributes\TestWith;
+use PHPUnit\Framework\TestCase;
+use Semitexa\Core\Discovery\DiscoveredRoute;
+use Semitexa\Core\HttpResponse;
+use Semitexa\Core\Pipeline\ReRun\ReRunContext;
+use Semitexa\Core\Pipeline\ReRun\ReRunnerInterface;
+use Semitexa\Core\Pipeline\ReRun\ReRunResult;
+use Semitexa\Core\Server\SseFrame;
+use Semitexa\Core\Server\SseTransportInterface;
+use Semitexa\Core\Support\Row;
+use Semitexa\Ssr\Application\Service\Async\SseControlRouter;
+use Semitexa\Ssr\Application\Service\Async\SseFrameFactory;
+use Semitexa\Ssr\Application\Service\Async\SseReRunScope;
+use Semitexa\Ssr\Application\Service\Async\SseRuntime;
+use Semitexa\Ssr\Application\Service\Async\SseServer;
+use Semitexa\Ssr\Application\Service\Async\SseSessionRegistry;
+use Semitexa\Ssr\Application\Service\Async\SseWorkerTables;
+use Semitexa\Ssr\Application\Service\Async\SubscriptionDtoRegistry;
+use Semitexa\Ssr\Application\Service\Async\ViewChangeCoalescer;
+use Semitexa\Ssr\Tests\Unit\Async\Fixture\CountingSessionQueue;
+use Swoole\Http\Server;
+use Swoole\Table;
+
+/**
+ * tk-ssr-lost-view-change-keeps-its-mark. The first of several view changes is sent to the stream, the
+ * others wait for it under a mark in a shared table. When the one that was sent was lost (without Redis
+ * a full table refused it), the mark stayed, and the grid answered no page and no search again.
+ */
+#[RequiresPhpExtension('swoole')]
+final class AViewChangeLostOnItsWayTest extends TestCase
+{
+    private const SESSION = 'sse_0123456789abcdef0123456789abcdef';
+
+    private const GRID = 'str_0123456789abcdef0123456789abcdef';
+
+    private int $now = 1_000_000;
+
+    private ViewChangeCoalescer $views;
+
+    private SseRuntime $runtime;
+
+    private CountingSessionQueue $queue;
+
+    /** @var array<string, mixed> the worker's own, set aside */
+    private array $registered = [];
+
+    protected function setUp(): void
+    {
+        $this->registered = (new \ReflectionClass(SubscriptionDtoRegistry::class))->getStaticProperties();
+        SubscriptionDtoRegistry::clear();
+        $route = new DiscoveredRoute('/feed', ['GET'], 'feed', \stdClass::class, \stdClass::class, [], 'http_request', 'sse', null, null, 'demo');
+        SubscriptionDtoRegistry::set(self::GRID, new ReRunContext(new \stdClass(), $route, [], self::SESSION, ''));
+        $this->views = ViewChangeCoalescer::create(64, fn (): int => $this->now);
+        $this->runtime = new SseRuntime();
+        $this->runtime->viewChangeCoalescer = $this->views;
+        $this->queue = new CountingSessionQueue();
+    }
+
+    protected function tearDown(): void
+    {
+        foreach ($this->registered as $name => $value) {
+            (new \ReflectionClass(SubscriptionDtoRegistry::class))->setStaticPropertyValue($name, $value);
+        }
+    }
+
+    /** Held by another worker the frame goes to the one table, held by none to the other. */
+    #[Test]
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function one_a_full_table_refused_is_not_waited_for(bool $held): void
+    {
+        $this->queue->stores = false;
+        $frames = self::table(['session_id' => 64, 'worker_id' => 0, 'payload' => 256]);
+        $sessions = self::table(['worker_id' => 0]);
+        if ($held) {
+            $sessions->set(self::SESSION, ['worker_id' => 0]);
+        }
+        $server = $this->server($sessions, $frames);
+        $taken = array_filter(range(1, 5000), static fn (int $n): bool => @$frames->set('other_' . $n, ['session_id' => 'another', 'worker_id' => 7]));
+        self::assertNotSame([], $taken, 'it takes some');
+        self::assertLessThan(5000, count($taken), 'the table is full, whatever slot a key falls to');
+
+        $server->submitViewChange(self::SESSION, ['page' => 2], self::GRID);
+        self::assertFalse($this->views->isPending(self::GRID), 'nothing is on its way');
+
+        // Room again: the very next command goes out, with its view.
+        foreach ($taken as $n) {
+            $frames->del('other_' . $n);
+        }
+        $server->submitViewChange(self::SESSION, ['page' => 3], self::GRID);
+        $server->submitViewChange(self::SESSION, ['page' => 4], self::GRID);
+        self::assertSame(['page' => 4], $this->views->peek(self::GRID));
+        $sent = [];
+        foreach ($frames as $row) {
+            if (is_array($row) && ($row['session_id'] ?? null) === self::SESSION) {
+                $sent[] = $row['payload'];
+            }
+        }
+        self::assertSame(['{"__ctrl":"viewchange","streaming_id":"' . self::GRID . '","params":{"page":3}}'], $sent);
+    }
+
+    /** Its stream is on this worker, or there is none and no shared table to wait in. */
+    #[Test]
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function one_that_waits_on_this_worker_is_waited_for(bool $held): void
+    {
+        $this->queue->stores = false;
+        $registry = new SseSessionRegistry();
+        if ($held) {
+            $registry->open(self::SESSION, new \stdClass(), '', '');
+        }
+        $server = $this->server(registry: $registry);
+
+        $server->submitViewChange(self::SESSION, ['page' => 2], self::GRID);
+        $server->submitViewChange(self::SESSION, ['page' => 3], self::GRID);
+
+        self::assertSame([['page' => 2]], array_column([...$registry->queued(self::SESSION), ...$registry->buffered(self::SESSION)], 'params'));
+        self::assertSame(['page' => 3], $this->views->peek(self::GRID));
+    }
+
+    /** Its worker died, or a queue that was too long dropped it: nobody can say so. */
+    #[Test]
+    public function one_nobody_saw_lost_is_waited_for_some_seconds_and_then_asked_again_once(): void
+    {
+        $asked = fn (int $page): bool => $this->views->submit(self::GRID, ['page' => $page]);
+
+        self::assertSame([true, false], [$asked(1), $asked(2)]);
+        $this->now += ViewChangeCoalescer::PENDING_SECONDS - 1;
+        self::assertFalse($asked(3), 'it may still be on its way');
+        $this->now += 1;
+        self::assertSame([true, false], [$asked(4), $asked(5)], 'asked again, and the burst still collapses');
+        $this->now += ViewChangeCoalescer::PENDING_SECONDS - 1;
+        self::assertFalse($asked(6), 'the second one has its own seconds');
+        self::assertSame(['page' => 6], $this->views->consume(self::GRID));
+        self::assertTrue($asked(7), 'read, the mark is gone');
+    }
+
+    /** The first was only late: asked for again, the grid must end on the view the visitor asked for last. */
+    #[Test]
+    public function one_that_was_only_late_does_not_bring_an_older_view_back(): void
+    {
+        $server = $this->server();
+        $server->submitViewChange(self::SESSION, ['page' => 2], self::GRID);
+        $this->now += ViewChangeCoalescer::PENDING_SECONDS;
+        $server->submitViewChange(self::SESSION, ['page' => 3], self::GRID);
+        $server->submitViewChange(self::SESSION, ['page' => 4], self::GRID);
+
+        $frames = $this->queue->frames[self::SESSION];
+        self::assertCount(2, $frames);
+        self::assertSame([['page' => 4], []], $this->shownBy($frames), 'the second shows again what is shown');
+    }
+
+    /** Without a row for the mark the commands do not collapse, and the grid still answers each. */
+    #[Test]
+    public function a_grid_with_no_room_for_its_mark_is_still_told(): void
+    {
+        $this->views = $this->runtime->viewChangeCoalescer = ViewChangeCoalescer::create(1, fn (): int => $this->now);
+        for ($i = 0; $i < 5000 && $this->views->count() < 5000; $i++) {
+            $this->views->submit('str_' . $i, ['page' => 1]);
+        }
+        $refused = null;
+        for ($i = 0; $i < 5000 && $refused === null; $i++) {
+            $refused = $this->views->isPending('str_' . $i) ? null : 'str_' . $i;
+        }
+        self::assertIsString($refused, 'the table is full');
+        $context = SubscriptionDtoRegistry::get(self::GRID);
+        self::assertNotNull($context);
+        SubscriptionDtoRegistry::set($refused, $context);
+
+        $server = $this->server();
+        $server->submitViewChange(self::SESSION, ['page' => 2], $refused);
+        $server->submitViewChange(self::SESSION, ['page' => 3], $refused);
+
+        self::assertSame([['page' => 2], ['page' => 3]], $this->shownBy($this->queue->frames[self::SESSION]));
+    }
+
+    /**
+     * @param list<string> $frames
+     * @return list<array<string, mixed>> the view each of them puts over the one shown
+     */
+    private function shownBy(array $frames): array
+    {
+        $views = [];
+        $this->runtime->reRunner = new class (static function (array $view) use (&$views): void {
+            $views[] = Row::keyedByName($view);
+        }) implements ReRunnerInterface {
+            /** @param \Closure(array<string, mixed>): void $shown */
+            public function __construct(private readonly \Closure $shown) {}
+
+            public function reRun(ReRunContext $context, array $filterOverride = []): ReRunResult
+            {
+                ($this->shown)($filterOverride);
+
+                return ReRunResult::frame(HttpResponse::json(['rows' => []]));
+            }
+        };
+        $this->runtime->transport = new class () implements SseTransportInterface {
+            public function writeFrame(mixed $stream, SseFrame $frame): bool
+            {
+                return true;
+            }
+
+            public function writeComment(mixed $stream): bool
+            {
+                return true;
+            }
+        };
+        $router = new SseControlRouter($this->runtime, new SseFrameFactory(), new SseSessionRegistry(), new SseReRunScope());
+        foreach ($frames as $frame) {
+            $control = json_decode($frame, true);
+            self::assertIsArray($control);
+            $router->handle(self::SESSION, null, Row::keyedByName($control));
+        }
+
+        return $views;
+    }
+
+    /** This worker, number 1, holds no stream. */
+    private function server(?Table $sessions = null, ?Table $frames = null, SseSessionRegistry $registry = new SseSessionRegistry()): SseServer
+    {
+        $swoole = $this->createStub(Server::class);
+        $swoole->method('getWorkerId')->willReturn(1);
+        $tables = new SseWorkerTables();
+        $tables->setServer($swoole);
+        if ($sessions !== null && $frames !== null) {
+            $tables->setTables($sessions, $frames, $frames);
+        }
+        $server = new SseServer();
+        foreach (['workerTables' => $tables, 'redisSessionQueue' => $this->queue, 'runtime' => $this->runtime, 'sessionRegistry' => $registry] as $slot => $value) {
+            (new \ReflectionProperty(SseServer::class, $slot))->setValue($server, $value);
+        }
+
+        return $server;
+    }
+
+    /** @param array<string, int> $columns name => size of a string, 0 for a number */
+    private static function table(array $columns): Table
+    {
+        $table = new Table(64);
+        foreach ($columns as $name => $size) {
+            $size === 0 ? $table->column($name, Table::TYPE_INT, 8) : $table->column($name, Table::TYPE_STRING, $size);
+        }
+        $table->create();
+
+        return $table;
+    }
+}

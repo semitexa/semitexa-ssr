@@ -39,6 +39,10 @@ use Swoole\Table;
  * the row, re-arming the next burst. Cross-worker by construction (shared
  * {@see \Swoole\Table} mmap, created pre-fork alongside the R3 coalescer), because
  * the command request and the held-open stream are usually on different workers.
+ *
+ * A mark is believed for {@see self::PENDING_SECONDS}, as in {@see RerunCoalescer}: the control it
+ * stands for can be lost on its way (a full table or queue drops it, its worker dies), and a grid
+ * marked for good answered no page and no search again.
  */
 final class ViewChangeCoalescer
 {
@@ -48,13 +52,18 @@ final class ViewChangeCoalescer
      * is far above any grid's flat filter/paging/sort set; an over-long encode is
      * truncated → decode fails → an empty override (a safe no-op re-run), never a
      * crash.
+     * `since` — when the control was last asked for.
      *
      * @var array<string, int>
      */
     private const COLUMNS = [
         'pending' => 8,
+        'since' => 8,
         'params' => 4096,
     ];
+
+    /** Shorter than {@see RerunCoalescer::PENDING_SECONDS}: a person waits for this one, and presses again. One that is late, not lost, costs one more re-run. */
+    public const PENDING_SECONDS = 5;
 
     /**
      * Makes submit() and consume() exclusive across workers, so the params a
@@ -74,6 +83,8 @@ final class ViewChangeCoalescer
     public function __construct(
         private readonly Table $table,
         ?Lock $lock = null,
+        /** @var (\Closure(): int)|null the time, for a test */
+        private readonly ?\Closure $clock = null,
     ) {
         $this->lock = $lock;
     }
@@ -83,16 +94,19 @@ final class ViewChangeCoalescer
      * params slot and wrap it. The single place the schema is materialised, so the
      * server-lifecycle listener (cross-worker shared mmap, created before worker
      * fork) and a unit test stand up byte-identical coalescers.
+     *
+     * @param (\Closure(): int)|null $clock the time, for a test
      */
-    public static function create(int $maxRows): self
+    public static function create(int $maxRows, ?\Closure $clock = null): self
     {
         $table = new Table($maxRows);
         $table->column('pending', Table::TYPE_INT, self::COLUMNS['pending']);
+        $table->column('since', Table::TYPE_INT, self::COLUMNS['since']);
         $table->column('params', Table::TYPE_STRING, self::COLUMNS['params']);
         $table->create();
 
         // Created with the table, before the fork, so every worker shares it.
-        return new self($table, new Lock(\defined('SWOOLE_MUTEX') ? SWOOLE_MUTEX : 2));
+        return new self($table, new Lock(\defined('SWOOLE_MUTEX') ? SWOOLE_MUTEX : 2), $clock);
     }
 
     /**
@@ -103,6 +117,7 @@ final class ViewChangeCoalescer
      * @return bool TRUE only for the command that transitions the stream from "no
      *              pending view-change" to "one pending" (counter 0→1) — the caller
      *              that should enqueue exactly one `{__ctrl:viewchange}` control.
+     *              TRUE as well when the mark is too old to be believed, or no room was left for one.
      *              FALSE when one is already pending — the command is coalesced (its
      *              params still overwrote the slot, so the LATEST view wins) and MUST
      *              NOT enqueue another control.
@@ -118,13 +133,33 @@ final class ViewChangeCoalescer
         // lock timeout), a consume() between the two cannot leave a pending row
         // with no control in flight; the lock keeps the LATEST params exact.
         $params = self::encode($params);
-        $pending = $this->exclusively(function () use ($key, $params): int {
-            $this->table->set($key, ['params' => $params]);
+        $now = $this->clock === null ? time() : ($this->clock)();
 
-            return (int) $this->table->incr($key, 'pending', 1);
+        return $this->exclusively(function () use ($key, $params, $now): bool {
+            // No row reads as a mark of long ago. Nor is there one when the table is full, where
+            // set() and incr() warn: one re-run too many is better than none.
+            $old = $now - $this->number($key, 'since') >= self::PENDING_SECONDS;
+            @$this->table->set($key, ['params' => $params] + ($old ? ['since' => $now] : []));
+
+            return (int) @$this->table->incr($key, 'pending', 1) === 1 || $old;
         });
+    }
 
-        return $pending === 1;
+    /**
+     * Whether the row stands for more commands than one. The control asked for then carries no view of
+     * its own: read after a control that was only late, it would show an older view than the row did.
+     */
+    public function standsForSeveral(string $streamingId): bool
+    {
+        return $this->number($this->key($streamingId), 'pending') > 1;
+    }
+
+    /** 0 when there is no row. */
+    private function number(string $key, string $column): int
+    {
+        $value = $this->table->get($key, $column);
+
+        return is_int($value) ? $value : 0;
     }
 
     /**

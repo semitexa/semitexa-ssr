@@ -16,6 +16,7 @@ use Semitexa\Core\Pipeline\ReRun\ReRunResult;
 use Semitexa\Core\Server\SseFrame;
 use Semitexa\Core\Server\SseTransportInterface;
 use Semitexa\Core\Support\Row;
+use Semitexa\Ssr\Application\Service\Async\SseControlFrame;
 use Semitexa\Ssr\Application\Service\Async\SseControlRouter;
 use Semitexa\Ssr\Application\Service\Async\SseFrameFactory;
 use Semitexa\Ssr\Application\Service\Async\SseReRunScope;
@@ -89,7 +90,6 @@ final class AViewChangeLostOnItsWayTest extends TestCase
         self::assertLessThan(5000, count($taken), 'the table is full, whatever slot a key falls to');
 
         $server->submitViewChange(self::SESSION, ['page' => 2], self::GRID);
-        self::assertFalse($this->views->isPending(self::GRID), 'nothing is on its way');
 
         // Room again: the very next command goes out, with its view.
         foreach ($taken as $n) {
@@ -97,14 +97,14 @@ final class AViewChangeLostOnItsWayTest extends TestCase
         }
         $server->submitViewChange(self::SESSION, ['page' => 3], self::GRID);
         $server->submitViewChange(self::SESSION, ['page' => 4], self::GRID);
-        self::assertSame(['page' => 4], $this->views->peek(self::GRID));
+        self::assertSame(4, $this->views->peek(self::GRID)['page'] ?? null);
         $sent = [];
         foreach ($frames as $row) {
             if (is_array($row) && ($row['session_id'] ?? null) === self::SESSION) {
-                $sent[] = $row['payload'];
+                $sent[] = (array) json_decode(Row::of($row)->string('payload'), true);
             }
         }
-        self::assertSame(['{"__ctrl":"viewchange","streaming_id":"' . self::GRID . '","params":{"page":3}}'], $sent);
+        self::assertSame([3], array_column(array_column($sent, 'params'), 'page'));
     }
 
     /** Its stream is on this worker, or there is none and no shared table to wait in. */
@@ -123,8 +123,8 @@ final class AViewChangeLostOnItsWayTest extends TestCase
         $server->submitViewChange(self::SESSION, ['page' => 2], self::GRID);
         $server->submitViewChange(self::SESSION, ['page' => 3], self::GRID);
 
-        self::assertSame([['page' => 2]], array_column([...$registry->queued(self::SESSION), ...$registry->buffered(self::SESSION)], 'params'));
-        self::assertSame(['page' => 3], $this->views->peek(self::GRID));
+        self::assertSame([2], array_column(array_column([...$registry->queued(self::SESSION), ...$registry->buffered(self::SESSION)], 'params'), 'page'));
+        self::assertSame(3, $this->views->peek(self::GRID)['page'] ?? null);
     }
 
     /** Its worker died, or a queue that was too long dropped it: nobody can say so. */
@@ -144,19 +144,51 @@ final class AViewChangeLostOnItsWayTest extends TestCase
         self::assertTrue($asked(7), 'read, the mark is gone');
     }
 
-    /** The first was only late: asked for again, the grid must end on the view the visitor asked for last. */
+    /** The first was only late: whichever of the two comes first, the grid ends on the view asked for last. */
     #[Test]
-    public function one_that_was_only_late_does_not_bring_an_older_view_back(): void
+    #[TestWith([false, 3])]
+    #[TestWith([true, 3])]
+    #[TestWith([false, 4])]
+    #[TestWith([true, 4])]
+    public function one_that_was_only_late_does_not_bring_an_older_view_back(bool $overtaken, int $last): void
     {
         $server = $this->server();
         $server->submitViewChange(self::SESSION, ['page' => 2], self::GRID);
         $this->now += ViewChangeCoalescer::PENDING_SECONDS;
-        $server->submitViewChange(self::SESSION, ['page' => 3], self::GRID);
-        $server->submitViewChange(self::SESSION, ['page' => 4], self::GRID);
+        foreach (range(3, $last) as $page) {
+            $server->submitViewChange(self::SESSION, ['page' => $page], self::GRID);
+        }
 
         $frames = $this->queue->frames[self::SESSION];
         self::assertCount(2, $frames);
-        self::assertSame([['page' => 4], []], $this->shownBy($frames), 'the second shows again what is shown');
+        self::assertSame([['page' => $last]], $this->shownBy($overtaken ? array_reverse($frames) : $frames));
+    }
+
+    /** Redis took it and then failed, and the table was full: its sender counts it lost. */
+    #[Test]
+    public function one_that_got_through_after_all_brings_the_latest_view(): void
+    {
+        $frames = self::table(['session_id' => 64, 'worker_id' => 0, 'payload' => 256]);
+        foreach (range(1, 5000) as $n) {
+            @$frames->set('other_' . $n, ['session_id' => 'another', 'worker_id' => 7]);
+        }
+        $server = $this->server(self::table(['worker_id' => 0]), $frames);
+        $this->queue->admits = false;
+        $this->queue->duringPush = static fn (): bool => $server->submitViewChange(self::SESSION, ['page' => 3], self::GRID);
+
+        $server->submitViewChange(self::SESSION, ['page' => 2], self::GRID);
+
+        self::assertCount(1, $this->queue->frames[self::SESSION], 'page 3 waits for the one on its way');
+        self::assertSame([['page' => 3]], $this->shownBy($this->queue->frames[self::SESSION]));
+    }
+
+    /** A view sent right behind its subscribe has no mark, and one is not made of its being refused: nobody would clear it. */
+    #[Test]
+    public function what_had_no_mark_gets_none(): void
+    {
+        $this->views->askAgain(self::GRID);
+
+        self::assertSame(0, $this->views->count());
     }
 
     /** Without a row for the mark the commands do not collapse, and the grid still answers each. */
@@ -180,7 +212,10 @@ final class AViewChangeLostOnItsWayTest extends TestCase
         $server->submitViewChange(self::SESSION, ['page' => 2], $refused);
         $server->submitViewChange(self::SESSION, ['page' => 3], $refused);
 
-        self::assertSame([['page' => 2], ['page' => 3]], $this->shownBy($this->queue->frames[self::SESSION]));
+        $frames = $this->queue->frames[self::SESSION];
+        self::assertSame([['page' => 2], ['page' => 3]], $this->shownBy($frames));
+        SubscriptionDtoRegistry::set($refused, $context);
+        self::assertSame([['page' => 3]], $this->shownBy(array_reverse($frames)), 'the older one came last');
     }
 
     /**

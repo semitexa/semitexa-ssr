@@ -17,6 +17,12 @@ final class CountingSessionQueue implements SseSessionQueueInterface
     /** False: there is no store, as on a server without Redis. */
     public bool $stores = true;
 
+    /** False: a frame is taken and the answer says it is not, as when Redis fails right after the push. */
+    public bool $admits = true;
+
+    /** Runs inside {@see tryPush()}, once the frame is taken: what another worker did before the answer was here. */
+    public ?\Closure $duringPush = null;
+
     /** False: what was popped is not taken back, as when Redis goes away in between. */
     public bool $takesBack = true;
 
@@ -68,9 +74,12 @@ final class CountingSessionQueue implements SseSessionQueueInterface
     {
         if ($this->stores) {
             $this->frames[$sessionId][] = json_encode($data, JSON_THROW_ON_ERROR);
+            if ($this->duringPush !== null) {
+                ($this->duringPush)();
+            }
         }
 
-        return $this->stores;
+        return $this->stores && $this->admits;
     }
 
     public function pushRaw(string $sessionId, string $raw): bool

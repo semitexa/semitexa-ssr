@@ -207,6 +207,11 @@ final class SseControlRouter
         if ($override === null) {
             $inline = $data['params'] ?? null;
             $override = is_array($inline) ? Row::keyedByName($inline) : [];
+            $at = Row::of($override)->int(SseControlFrame::VIEW_AT);
+            if ($at !== 0 && $at <= SubscriptionDtoRegistry::viewAskedAt($streamingId)) {
+                // Only late: the control asked for after it brought this view already, or a newer one.
+                return SseControlFrame::HANDLED_CONTINUE;
+            }
         }
 
         $context = SubscriptionDtoRegistry::get($streamingId);
@@ -227,6 +232,9 @@ final class SseControlRouter
 
             return SseControlFrame::HANDLED_CONTINUE;
         }
+
+        SubscriptionDtoRegistry::showsViewAskedAt($streamingId, Row::of($override)->int(SseControlFrame::VIEW_AT));
+        unset($override[SseControlFrame::VIEW_AT]);
 
         // A new view is a new page: sent whole, never as a patch.
         return $this->dispatchReRun($streamingId, $sessionId, $response, $context, $override, false);

@@ -62,7 +62,7 @@ final class ViewChangeCoalescer
         'params' => 4096,
     ];
 
-    /** Shorter than {@see RerunCoalescer::PENDING_SECONDS}: a person waits for this one, and presses again. One that is late, not lost, costs one more re-run. */
+    /** Shorter than {@see RerunCoalescer::PENDING_SECONDS}: a person waits for this one, and presses again. One that is late, not lost, brings nothing older back ({@see SubscriptionDtoRegistry::viewAskedAt()}). */
     public const PENDING_SECONDS = 5;
 
     /**
@@ -146,12 +146,13 @@ final class ViewChangeCoalescer
     }
 
     /**
-     * Whether the row stands for more commands than one. The control asked for then carries no view of
-     * its own: read after a control that was only late, it would show an older view than the row did.
+     * The control went nowhere, as far as its sender knows: the next command is to ask for another at once. The view
+     * stays, for a control that got through after all reads the latest one here.
      */
-    public function standsForSeveral(string $streamingId): bool
+    public function askAgain(string $streamingId): void
     {
-        return $this->number($this->key($streamingId), 'pending') > 1;
+        $key = $this->key($streamingId);
+        $this->exclusively(fn (): bool => $this->table->exist($key) && $this->table->set($key, ['since' => 0]));
     }
 
     /** 0 when there is no row. */

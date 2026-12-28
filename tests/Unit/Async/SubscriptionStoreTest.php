@@ -118,6 +118,22 @@ final class SubscriptionStoreTest extends TestCase
         self::assertSame(0, SubscriptionDtoRegistry::count());
     }
 
+    /** What an older subscription of the same id was shown says nothing of this one. */
+    #[Test]
+    public function a_subscription_starts_with_the_view_it_came_with(): void
+    {
+        foreach ([
+            fn () => SubscriptionDtoRegistry::set('str_a', $this->reRunContext('sse_session_a')),
+            static fn () => SubscriptionDtoRegistry::remove('str_a'),
+            static fn () => SubscriptionDtoRegistry::clear(),
+        ] as $over) {
+            SubscriptionDtoRegistry::showsViewAskedAt('str_a', 7);
+            self::assertSame(7, SubscriptionDtoRegistry::viewAskedAt('str_a'));
+            $over();
+            self::assertSame(0, SubscriptionDtoRegistry::viewAskedAt('str_a'));
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Proof 3 — the tier-separation invariant (the security boundary)
     // -----------------------------------------------------------------------

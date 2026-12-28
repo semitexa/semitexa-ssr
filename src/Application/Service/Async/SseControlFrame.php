@@ -42,6 +42,13 @@ final class SseControlFrame
     public const VIEW_FEED = '__feed';
 
     /**
+     * The view param that says when the view was asked for, in microseconds of
+     * the clock. By it the router knows a control that was late from the news,
+     * and strips it before the re-run.
+     */
+    public const VIEW_AT = '__at';
+
+    /**
      * Re-run with a FILTER-ONLY parameter override — a new page / limit / sort /
      * filter pushed on the SAME open fd. Identity is never overridable: the
      * override is applied marker-gated in core's `reExecute`, which is the R2

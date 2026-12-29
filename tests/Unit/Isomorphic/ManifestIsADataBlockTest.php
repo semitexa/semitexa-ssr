@@ -11,6 +11,7 @@ use Semitexa\Core\ModuleRegistry;
 use Semitexa\Ssr\Application\Service\Asset\ModuleAssetRegistry;
 use Semitexa\Ssr\Application\Service\Isomorphic\PlaceholderRenderer;
 use Semitexa\Ssr\Domain\Model\DeferredSlotDefinition;
+use Semitexa\Ssr\Tests\Support\SetsAsideStatics;
 
 /**
  * The manifest under a strict CSP.
@@ -28,18 +29,21 @@ use Semitexa\Ssr\Domain\Model\DeferredSlotDefinition;
  */
 final class ManifestIsADataBlockTest extends TestCase
 {
+    use SetsAsideStatics;
+
     protected function setUp(): void
     {
         CspNonce::reset();
         // renderRuntimeScript() resolves the asset through the registry; an
         // empty one is enough — the path falls back and the ?v= is 0.
+        $this->setAsideStatics([[ModuleAssetRegistry::class, 'resolver']]);
         ModuleAssetRegistry::setModuleRegistry(new ModuleRegistry());
     }
 
     protected function tearDown(): void
     {
         CspNonce::reset();
-        ModuleAssetRegistry::reset();
+        $this->putBackStatics();
     }
 
     private function manifest(): string

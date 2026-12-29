@@ -13,6 +13,7 @@ use Semitexa\Ssr\Application\Service\Asset\AssetEntry;
 use Semitexa\Ssr\Application\Service\Asset\AssetManager;
 use Semitexa\Ssr\Application\Service\Asset\AssetRenderer;
 use Semitexa\Ssr\Application\Service\Asset\ModuleAssetRegistry;
+use Semitexa\Ssr\Tests\Support\SetsAsideStatics;
 
 /**
  * A manifest glob emits one render-blocking <link> per stylesheet; a page
@@ -22,6 +23,8 @@ use Semitexa\Ssr\Application\Service\Asset\ModuleAssetRegistry;
  */
 final class AssetBundlerTest extends TestCase
 {
+    use SetsAsideStatics;
+
     private string $originalCwd;
     private string $projectRoot;
 
@@ -36,8 +39,7 @@ final class AssetBundlerTest extends TestCase
 
         chdir($this->projectRoot);
         ProjectRoot::reset();
-        ModuleAssetRegistry::reset();
-        AssetCollector::resetBoot();
+        $this->setAsideStatics([[ModuleAssetRegistry::class, 'resolver'], [AssetCollector::class, 'manifests']]);
         AssetManager::reset();
         AssetBundler::reset();
 
@@ -51,8 +53,7 @@ final class AssetBundlerTest extends TestCase
         putenv('SEMITEXA_ASSET_BUNDLE');
         chdir($this->originalCwd);
         ProjectRoot::reset();
-        ModuleAssetRegistry::reset();
-        AssetCollector::resetBoot();
+        $this->putBackStatics();
         AssetManager::reset();
         AssetBundler::reset();
         $this->deleteDirectory($this->projectRoot);

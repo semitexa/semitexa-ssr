@@ -13,13 +13,17 @@ use Semitexa\Ssr\Application\Service\Component\ComponentRenderer;
 use Semitexa\Ssr\Application\Service\Template\ModuleTemplateCatalog;
 use Semitexa\Ssr\Application\Service\Template\ModuleTemplateRegistry;
 use Semitexa\Ssr\Context\IsomorphicContextStore;
+use Semitexa\Ssr\Tests\Support\SetsAsideStatics;
 use Twig\Environment as TwigEnvironment;
 use Twig\Loader\ArrayLoader;
 
 final class ComponentRendererDeferredTest extends TestCase
 {
+    use SetsAsideStatics;
+
     protected function setUp(): void
     {
+        $this->setAsideStatics([[ComponentRegistry::class, 'catalog'], [ComponentRenderer::class, 'renderer'], [ModuleTemplateRegistry::class, 'catalog']]);
         $this->resetRegistries();
         $this->markRegistryInitialized();
         $this->installTwigStub();
@@ -29,20 +33,8 @@ final class ComponentRendererDeferredTest extends TestCase
     protected function tearDown(): void
     {
         IsomorphicContextStore::reset();
-        $this->resetRegistries();
         ComponentInstanceStore::reset();
-        ComponentRenderer::setDataProviderRegistry(null);
-        ComponentRenderer::setCurrentRequest(null);
-        $catalog = (new \ReflectionClass(ModuleTemplateRegistry::class))
-            ->getProperty('catalog')->getValue();
-        if (!$catalog instanceof ModuleTemplateCatalog) {
-            $catalog = new ModuleTemplateCatalog();
-            ModuleTemplateRegistry::setCatalog($catalog);
-        }
-        $reflection = new \ReflectionClass($catalog);
-        $reflection->getProperty('twig')->setValue($catalog, null);
-        $reflection->getProperty('loader')->setValue($catalog, null);
-        $reflection->getProperty('initialized')->setValue($catalog, false);
+        $this->putBackStatics();
     }
 
     private function resetRegistries(): void

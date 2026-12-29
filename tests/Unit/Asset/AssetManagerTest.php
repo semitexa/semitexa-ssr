@@ -11,9 +11,12 @@ use Semitexa\Ssr\Application\Service\Asset\AssetCollector;
 use Semitexa\Ssr\Application\Service\Asset\AssetManager;
 use Semitexa\Ssr\Application\Service\Asset\ModuleAssetRegistry;
 use Semitexa\Ssr\Application\Service\Asset\AssetRenderer;
+use Semitexa\Ssr\Tests\Support\SetsAsideStatics;
 
 final class AssetManagerTest extends TestCase
 {
+    use SetsAsideStatics;
+
     private string $originalCwd;
     private string $projectRoot;
 
@@ -28,8 +31,7 @@ final class AssetManagerTest extends TestCase
 
         chdir($this->projectRoot);
         ProjectRoot::reset();
-        ModuleAssetRegistry::reset();
-        AssetCollector::resetBoot();
+        $this->setAsideStatics([[ModuleAssetRegistry::class, 'resolver'], [AssetCollector::class, 'manifests']]);
         AssetManager::reset();
 
         $moduleRegistry = new ModuleRegistry();
@@ -41,8 +43,7 @@ final class AssetManagerTest extends TestCase
     {
         chdir($this->originalCwd);
         ProjectRoot::reset();
-        ModuleAssetRegistry::reset();
-        AssetCollector::resetBoot();
+        $this->putBackStatics();
         AssetManager::reset();
         $this->deleteDirectory($this->projectRoot);
     }

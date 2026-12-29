@@ -24,6 +24,7 @@ use Semitexa\Ssr\Application\Service\Asset\ModuleAssetRegistry;
 use Semitexa\Ssr\Application\Service\Component\ComponentCatalog;
 use Semitexa\Ssr\Application\Service\Component\ComponentInstanceStore;
 use Semitexa\Ssr\Application\Service\Component\ComponentRegistry;
+use Semitexa\Ssr\Application\Service\Component\ComponentRenderer;
 use Semitexa\Ssr\Application\Service\Extension\TwigExtensionRegistry;
 use Semitexa\Ssr\Application\Service\Http\Response\HtmlResponse;
 use Semitexa\Ssr\Application\Service\Isomorphic\DeferredRequestRegistry;
@@ -62,6 +63,7 @@ final class OnlyAPageThatStreamsKeepsItsGuestSessionTest extends TestCase
      */
     private const STATICS = [
         [ComponentRegistry::class, 'catalog', null],
+        [ComponentRenderer::class, 'renderer', null],
         [ModuleTemplateRegistry::class, 'catalog', null],
         [ModuleAssetRegistry::class, 'resolver', null],
         [TwigExtensionRegistry::class, 'catalog', null],

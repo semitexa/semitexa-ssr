@@ -27,13 +27,13 @@ final class DeliveredHtml
                 return '';
             }
             $context = method_exists($resource, 'getRenderContext') ? $resource->getRenderContext() : [];
+            $context = array_merge(is_array($context) ? $context : [], (array) $resource);
+            // As HtmlResponse::renderTemplate() gives them to the same template.
+            $context['page_handle'] ??= $handle;
+            $context['layout_handle'] ??= $handle;
+            $context['response'] ??= $resource;
 
-            return ModuleTemplateRegistry::getTwig()->render(
-                $template,
-                array_merge(is_array($context) ? $context : [], (array) $resource)
-                    // As the request gives them to the same template.
-                    + ['page_handle' => $handle, 'layout_handle' => $handle, 'response' => $resource],
-            );
+            return ModuleTemplateRegistry::getTwig()->render($template, $context);
         } catch (\Throwable $e) {
             // The page still gets the data of the result, so this is all that says why it has no HTML.
             StaticLoggerBridge::error('ssr', 'delivered_result_not_drawn', [

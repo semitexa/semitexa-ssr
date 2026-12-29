@@ -10,6 +10,7 @@ use PHPUnit\Framework\TestCase;
 use Semitexa\Core\Attribute\AsResource;
 use Semitexa\Core\Log\LoggerInterface;
 use Semitexa\Core\Log\StaticLoggerBridge;
+use Semitexa\Core\Support\CoroutineLocal;
 use Semitexa\Ssr\Application\Service\Async\SseServer;
 use Semitexa\Ssr\Application\Service\Http\Response\HtmlResponse;
 use Semitexa\Ssr\Application\Service\Template\ModuleTemplateCatalog;
@@ -23,10 +24,16 @@ use Twig\Loader\ArrayLoader;
  */
 final class AResultSentToAPageCarriesItsHtmlTest extends TestCase
 {
-    /** What the process had: its templates and its log. */
-    private mixed $catalog = null;
+    /** What the process has of its own: its templates and its log, and what a response made here writes. */
+    private const OF_THE_PROCESS = [
+        [ModuleTemplateRegistry::class, 'catalog'],
+        [StaticLoggerBridge::class, 'logger'],
+        [HtmlResponse::class, 'attributeCache'],
+        [CoroutineLocal::class, 'cliStore'], // the page's title and meta tags among it
+    ];
 
-    private mixed $logger = null;
+    /** @var list<mixed> */
+    private array $had = [];
 
     /** @var \ArrayObject<int, array{string, array<mixed>}> */
     private \ArrayObject $said;
@@ -35,8 +42,7 @@ final class AResultSentToAPageCarriesItsHtmlTest extends TestCase
 
     protected function setUp(): void
     {
-        $this->catalog = (new \ReflectionProperty(ModuleTemplateRegistry::class, 'catalog'))->getValue();
-        $this->logger = (new \ReflectionProperty(StaticLoggerBridge::class, 'logger'))->getValue();
+        $this->had = array_map(static fn (array $of): mixed => (new \ReflectionProperty(...$of))->getValue(), self::OF_THE_PROCESS);
         $this->said = new \ArrayObject();
         $logger = $this->createStub(LoggerInterface::class);
         $logger->method('error')->willReturnCallback(function (string $message, array $context): void {
@@ -66,8 +72,9 @@ final class AResultSentToAPageCarriesItsHtmlTest extends TestCase
 
     protected function tearDown(): void
     {
-        (new \ReflectionProperty(ModuleTemplateRegistry::class, 'catalog'))->setValue(null, $this->catalog);
-        (new \ReflectionProperty(StaticLoggerBridge::class, 'logger'))->setValue(null, $this->logger);
+        foreach (self::OF_THE_PROCESS as $i => $of) {
+            (new \ReflectionProperty(...$of))->setValue(null, $this->had[$i]);
+        }
         unlink($this->layouts . '/layout-of-the-handle.html.twig');
         rmdir($this->layouts);
     }
@@ -95,6 +102,15 @@ final class AResultSentToAPageCarriesItsHtmlTest extends TestCase
 
         self::assertSame($html, (new SseServer())->renderResource($result));
         self::assertSame([], $this->said->getArrayCopy());
+    }
+
+    /** A request fills in what a handler left null, and keeps what it gave. */
+    #[Test]
+    public function what_a_request_gives_is_there_when_the_handler_left_it_null(): void
+    {
+        $result = (new ExportOfThisTest())->setRenderContext(['rows' => 3, 'page_handle' => null, 'layout_handle' => 'mine', 'response' => null]);
+
+        self::assertSame('declared 3 export mine 200', (new SseServer())->renderResource($result));
     }
 
     #[Test]

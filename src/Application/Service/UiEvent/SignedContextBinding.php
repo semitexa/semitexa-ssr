@@ -8,6 +8,7 @@ use Semitexa\Core\Lifecycle\CarriedContext;
 use Semitexa\Core\Queue\QueuedOrigin;
 use Semitexa\Core\Session\SessionInterface;
 use Semitexa\Core\Support\CoroutineLocal;
+use Semitexa\Ssr\Application\Service\I18n\PageLanguage;
 
 /**
  * Who a signed context belongs to: the session and tenant of the request that
@@ -38,6 +39,8 @@ final class SignedContextBinding
         CarriedContext::carry(self::CTX_KEY);
         // And into a job this request queues, as a digest (QueuedOrigin).
         QueuedOrigin::exporter(SignedContext::QUEUED_ORIGIN, SignedContext::queuedBinding(...));
+        // With the language its reply is drawn in.
+        QueuedOrigin::exporter(PageLanguage::QUEUED_ORIGIN, PageLanguage::queued(...));
         CoroutineLocal::set(self::CTX_KEY, ['session' => $session, 't' => trim($tenantId)]);
     }
 

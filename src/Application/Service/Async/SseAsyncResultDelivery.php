@@ -8,6 +8,7 @@ use Semitexa\Core\Attribute\SatisfiesServiceContract;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Ssr\Application\Service\Async\SseServer;
 use Semitexa\Core\Contract\AsyncResultDeliveryInterface;
+use Semitexa\Ssr\Application\Service\I18n\PageLanguage;
 use Semitexa\Ssr\Application\Service\Server\SsrFacadeWiring;
 use Semitexa\Ssr\Domain\Model\DeferredBlockPayload;
 
@@ -55,6 +56,6 @@ final class SseAsyncResultDelivery implements AsyncResultDeliveryInterface
         // A queue worker is not the HTTP worker, which connects the templates at its start.
         $this->facadeWiring->wire();
 
-        return $this->sseServer->renderResource($resource);
+        return PageLanguage::ofTheQueuingPage(fn (): string => $this->sseServer->renderResource($resource));
     }
 }

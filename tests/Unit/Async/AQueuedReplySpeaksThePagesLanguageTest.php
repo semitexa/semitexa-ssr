@@ -38,6 +38,9 @@ final class AQueuedReplySpeaksThePagesLanguageTest extends TestCase
 
     private mixed $catalog = null;
 
+    /** @var array<string, mixed> the process's own language, as this test found it */
+    private array $language = [];
+
     /** @var array{session: \Semitexa\Core\Session\SessionInterface|string|null, t: string}|null */
     private ?array $binding = null;
 
@@ -47,6 +50,7 @@ final class AQueuedReplySpeaksThePagesLanguageTest extends TestCase
     protected function setUp(): void
     {
         [$this->env, $this->binding] = [$_ENV, SignedContextBinding::snapshot()];
+        $this->language = (new \ReflectionClass(LocaleContextStore::class))->getStaticProperties();
         foreach (['APP_SECRET' => 'a-secret-of-this-test', 'LOCALE_DEFAULT' => 'en', 'LOCALE_FALLBACK' => 'en'] as $name => $value) {
             $this->set[$name] = getenv($name);
             putenv($name . '=' . ($_ENV[$name] = $value));
@@ -70,7 +74,9 @@ final class AQueuedReplySpeaksThePagesLanguageTest extends TestCase
     {
         (new \ReflectionProperty(ModuleTemplateRegistry::class, 'catalog'))->setValue(null, $this->catalog);
         SignedContextBinding::restore($this->binding);
-        LocaleContextStore::clearFallback();
+        foreach ($this->language as $name => $value) {
+            (new \ReflectionProperty(LocaleContextStore::class, $name))->setValue(null, $value);
+        }
         foreach ($this->set as $name => $value) {
             putenv($value === false ? $name : $name . '=' . $value);
         }

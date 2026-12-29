@@ -8,6 +8,7 @@ use Semitexa\Core\Attribute\SatisfiesServiceContract;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Ssr\Application\Service\Async\SseServer;
 use Semitexa\Core\Contract\AsyncResultDeliveryInterface;
+use Semitexa\Ssr\Application\Service\Server\SsrFacadeWiring;
 use Semitexa\Ssr\Domain\Model\DeferredBlockPayload;
 
 #[SatisfiesServiceContract(of: AsyncResultDeliveryInterface::class)]
@@ -15,6 +16,9 @@ final class SseAsyncResultDelivery implements AsyncResultDeliveryInterface
 {
     #[InjectAsReadonly]
     protected SseServer $sseServer;
+
+    #[InjectAsReadonly]
+    protected SsrFacadeWiring $facadeWiring;
 
     public function deliver(string $sessionId, object $responseDto, string $handlerClass = ''): void
     {
@@ -48,6 +52,9 @@ final class SseAsyncResultDelivery implements AsyncResultDeliveryInterface
 
     private function renderResource(object $resource): string
     {
+        // A queue worker is not the HTTP worker, which connects the templates at its start.
+        $this->facadeWiring->wire();
+
         return $this->sseServer->renderResource($resource);
     }
 }

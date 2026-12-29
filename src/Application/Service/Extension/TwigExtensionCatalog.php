@@ -9,6 +9,7 @@ use Psr\Container\NotFoundExceptionInterface;
 use Semitexa\Core\Attribute\AsService;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Attribute\WorkerState;
+use Semitexa\Core\Container\PropertyInjector;
 use Semitexa\Core\Discovery\ClassDiscovery;
 use Semitexa\Ssr\Attribute\AsTwigExtension;
 use Semitexa\Core\Log\StaticLoggerBridge;
@@ -111,11 +112,10 @@ final class TwigExtensionCatalog
     /**
      * Build one extension, through the container when it can.
      *
-     * The container is what runs #[InjectAs*] property injection; `new` does
-     * not, and an extension with an uninjected property fails later, inside a
-     * template, where the message names Twig rather than the wiring. Falling
-     * back to `new` keeps every static-only extension working in a build where
-     * the catalog was assembled without a container.
+     * One that is a service comes from there. Any other is built with `new` and
+     * given what it asks for with #[InjectAsReadonly]; `#[Config]` and
+     * #[InjectAsMutable] are for a service. Without a container (a catalog put
+     * together by hand) an extension that needs nothing works all the same.
      *
      * @param class-string $class
      * @param \ReflectionClass<object> $reflection
@@ -141,7 +141,14 @@ final class TwigExtensionCatalog
             }
         }
 
-        return $reflection->newInstance();
+        $extension = $reflection->newInstance();
+        if (isset($this->container)) {
+            // Known by its attribute alone, it was built with its #[InjectAsReadonly] properties unset. What cannot be
+            // given stops it here, by the name of the property.
+            PropertyInjector::inject($extension, $this->container);
+        }
+
+        return $extension;
     }
 
     /**

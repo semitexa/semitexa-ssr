@@ -236,6 +236,20 @@ final class SubscriptionControlOwnershipTest extends TestCase
         self::assertSame([[self::A, ['page' => 2]]], $this->reRuns());
     }
 
+    /** The page connects again and a page is pressed before the old connection is gone, which takes the row with it. */
+    #[Test]
+    public function a_view_pressed_while_the_old_connection_still_closes_is_shown(): void
+    {
+        self::assertTrue($this->router->submitView(self::A, self::SUB, ['page' => 3]));
+        $this->runtime->connectCoordinator?->onDisconnect(self::SUB);
+        self::assertSame(0, $this->views->count(), 'no row stays for an id that may not come back');
+        $this->router->attach(new SubscriptionRecord(self::SUB, self::A, 'default', ['leads'], 'blob'), self::context(self::A));
+
+        $this->router->handle(self::A, self::A_SOCKET, SseControlFrame::viewChange(self::SUB, ['page' => 3]));
+
+        self::assertSame([[self::A, ['page' => 3]]], $this->reRuns());
+    }
+
     #[Test]
     public function a_foreign_rerun_runs_nothing_writes_nothing_and_leaves_the_owners_pending_mark(): void
     {

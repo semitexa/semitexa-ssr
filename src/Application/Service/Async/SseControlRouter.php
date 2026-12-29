@@ -181,10 +181,10 @@ final class SseControlRouter
      * A view change: re-run with a FILTER-ONLY parameter override.
      *
      * The coalescer holds the latest view when several changes arrived in quick
-     * succession. A control brings `params` of its own only when its view does not
-     * wait there: no coalescer is wired, nobody held the subscription yet, or there
-     * was no room. With neither, the view was shown already, by a control asked for
-     * after this one or before it. Note the asymmetry with re-run: `consume()` already
+     * succession; the inline `params` are read when it has none: no coalescer
+     * is wired, there was no room, or the row went with the connection before this
+     * one. A row whose view was taken makes this control a late one: another was
+     * asked for in its place, and brought that view or a newer one. Note the asymmetry with re-run: `consume()` already
      * clears the pending mark, so there is nothing to clear afterwards.
      *
      * @param array<string, mixed> $data
@@ -204,13 +204,14 @@ final class SseControlRouter
             return $this->refuseForeign($sessionId, $streamingId, SseControlFrame::VIEWCHANGE);
         }
 
-        $override = $this->runtime->viewChangeCoalescer?->consume($streamingId);
+        $views = $this->runtime->viewChangeCoalescer;
+        if ($views?->isTaken($streamingId) === true) {
+            return SseControlFrame::HANDLED_CONTINUE;
+        }
+        $override = $views?->consume($streamingId);
         if ($override === null) {
             $inline = $data['params'] ?? null;
-            if (!is_array($inline)) {
-                return SseControlFrame::HANDLED_CONTINUE;
-            }
-            $override = Row::keyedByName($inline);
+            $override = is_array($inline) ? Row::keyedByName($inline) : [];
         }
 
         $context = SubscriptionDtoRegistry::get($streamingId);
@@ -396,11 +397,9 @@ final class SseControlRouter
      *    and every later view of that owner would coalesce into it.
      *
      * @param array<string, mixed> $params
-     * @param bool $waits set to whether the view waits in the slot; when it does not, the control is to bring it
      */
-    public function submitView(string $sessionId, string $streamingId, array $params, bool &$waits = false): bool
+    public function submitView(string $sessionId, string $streamingId, array $params): bool
     {
-        $waits = false;
         $owner = $this->ownerOf($streamingId);
         if ($owner === null) {
             return true;
@@ -411,7 +410,7 @@ final class SseControlRouter
             return false;
         }
 
-        return $this->runtime->viewChangeCoalescer?->submit($streamingId, $params, $waits) === true;
+        return $this->runtime->viewChangeCoalescer?->submit($streamingId, $params) === true;
     }
 
     /**

@@ -118,8 +118,6 @@ final class SubscriptionStoreTest extends TestCase
         self::assertSame(0, SubscriptionDtoRegistry::count());
     }
 
-    // verify:accept-test-change the view's time this class kept, and the test of it, came and went in one pull request (ssr#241): the view waits in ViewChangeCoalescer alone
-
     // -----------------------------------------------------------------------
     // Proof 3 — the tier-separation invariant (the security boundary)
     // -----------------------------------------------------------------------

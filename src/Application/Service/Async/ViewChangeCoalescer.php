@@ -35,14 +35,16 @@ use Swoole\Table;
  * commands in the window coalesce). The command intake
  * ({@see AsyncResourceSseServer::submitViewChange()}) calls {@see self::submit()};
  * the owning worker's loop branch ({@see AsyncResourceSseServer::handleControlFrame()})
- * calls {@see self::consume()} which atomically reads the latest params and clears
- * the row, re-arming the next burst. Cross-worker by construction (shared
+ * calls {@see self::consume()} which atomically reads the latest params and marks
+ * them taken, re-arming the next burst. Cross-worker by construction (shared
  * {@see \Swoole\Table} mmap, created pre-fork alongside the R3 coalescer), because
  * the command request and the held-open stream are usually on different workers.
  *
  * A mark is believed for {@see self::PENDING_SECONDS}, as in {@see RerunCoalescer}: the control it
  * stands for can be lost on its way (a full table or queue drops it, its worker dies), and a grid
- * marked for good answered no page and no search again.
+ * marked for good answered no page and no search again. A control that was late and not lost comes
+ * after the one asked for in its place: the row says that its view is taken ({@see self::isTaken()}),
+ * and stays until the subscription goes ({@see self::forget()}).
  */
 final class ViewChangeCoalescer
 {
@@ -62,7 +64,7 @@ final class ViewChangeCoalescer
         'params' => 4096,
     ];
 
-    /** Shorter than {@see RerunCoalescer::PENDING_SECONDS}: a person waits for this one, and presses again. One that is late, not lost, finds its view shown and brings nothing back. */
+    /** Shorter than {@see RerunCoalescer::PENDING_SECONDS}: a person waits for this one, and presses again. */
     public const PENDING_SECONDS = 5;
 
     /**
@@ -114,7 +116,6 @@ final class ViewChangeCoalescer
      * latest view (overwrite) and atomically gate the enqueue.
      *
      * @param array<string, mixed> $params the command's new view params
-     * @param bool $waits set to whether they wait here; false when the table had no room for them
      * @return bool TRUE only for the command that transitions the stream from "no
      *              pending view-change" to "one pending" (counter 0→1) — the caller
      *              that should enqueue exactly one `{__ctrl:viewchange}` control.
@@ -123,7 +124,7 @@ final class ViewChangeCoalescer
      *              params still overwrote the slot, so the LATEST view wins) and MUST
      *              NOT enqueue another control.
      */
-    public function submit(string $streamingId, array $params, bool &$waits = false): bool
+    public function submit(string $streamingId, array $params): bool
     {
         $key = $this->key($streamingId);
 
@@ -132,22 +133,17 @@ final class ViewChangeCoalescer
         // a pending >= 1 row is only ever made by the incr that returns 1, whose
         // caller enqueues the control that will consume it. Even unlocked (a
         // lock timeout), a consume() between the two cannot leave a pending row
-        // with no control in flight. It may delete the params unread, so they are
-        // put back for that control; the lock keeps the LATEST ones exact.
+        // with no control in flight; the lock keeps the LATEST params exact.
         $params = self::encode($params);
         $now = $this->clock === null ? time() : ($this->clock)();
 
-        return $this->exclusively(function () use ($key, $params, $now, &$waits): bool {
-            // No row reads as a mark of long ago. Nor is there one when the table is full, where
-            // set() and incr() warn: one re-run too many is better than none.
+        return $this->exclusively(function () use ($key, $params, $now): bool {
+            // No row, and one whose view was taken, read as a mark of long ago. Nor is there a row
+            // when the table is full, where set() and incr() warn: one re-run too many is better than none.
             $old = $now - $this->number($key, 'since') >= self::PENDING_SECONDS;
-            $waits = @$this->table->set($key, ['params' => $params] + ($old ? ['since' => $now] : []));
-            $first = (int) @$this->table->incr($key, 'pending', 1) === 1;
-            if ($first && $this->table->get($key, 'params') === '') {
-                $waits = @$this->table->set($key, ['params' => $params]);
-            }
+            @$this->table->set($key, ['params' => $params] + ($old ? ['since' => $now] : []));
 
-            return $first || $old;
+            return (int) @$this->table->incr($key, 'pending', 1) === 1 || $old;
         });
     }
 
@@ -161,6 +157,21 @@ final class ViewChangeCoalescer
         $this->exclusively(fn (): bool => $this->table->exist($key) && $this->table->set($key, ['since' => 0]));
     }
 
+    /** Whether the latest view was read and none came after it: a control that comes now is a late one. */
+    public function isTaken(string $streamingId): bool
+    {
+        $key = $this->key($streamingId);
+
+        return $this->table->exist($key) && $this->number($key, 'pending') === 0;
+    }
+
+    /** The subscription is gone, and its row with it. */
+    public function forget(string $streamingId): void
+    {
+        $key = $this->key($streamingId);
+        $this->exclusively(fn (): bool => $this->table->del($key));
+    }
+
     /** 0 when there is no row. */
     private function number(string $key, string $column): int
     {
@@ -170,12 +181,12 @@ final class ViewChangeCoalescer
     }
 
     /**
-     * Atomically read the latest view's params for `$streamingId` and clear the row
+     * Atomically read the latest view's params for `$streamingId` and mark them taken
      * (re-arming the next burst). Called by the loop branch (R4) when it drains a
      * `{__ctrl:viewchange}` control. Returns null when nothing is pending (the
      * decisive cross-worker / torn-down edge — a safe no-op re-run is skipped),
-     * and when the row holds no params (they did not encode, or this raced an
-     * unlocked submit(), which puts them back for its own control).
+     * and when the row holds no params (a forget() raced an unlocked submit();
+     * the control carries that command's params inline).
      *
      * @return array<string, mixed>|null
      */
@@ -183,18 +194,23 @@ final class ViewChangeCoalescer
     {
         $key = $this->key($streamingId);
         $row = $this->exclusively(function () use ($key): mixed {
-            $row = $this->table->get($key);
-            // Clear regardless: a present-but-undecodable row is still consumed so a
-            // later command can re-arm rather than coalescing into a dead pending mark.
-            $this->table->del($key);
+            if ($this->number($key, 'pending') === 0) {
+                return null;
+            }
+            // First the mark, then the view: unlocked, a submit() between the two is either read
+            // here or sends a control of its own. Taken regardless: a present-but-undecodable row
+            // is consumed too, so a later command can re-arm rather than coalesce into a dead mark.
+            $this->table->set($key, ['pending' => 0, 'since' => 0]);
 
-            return $row;
+            return $this->table->get($key);
         });
 
         if (!is_array($row)) {
             return null;
         }
-        // A row the gate made alone, see submit(): there is no view here to show.
+        // A row the gate made alone: run unlocked, a forget() took the params
+        // between a submit()'s set and its incr. That submit's control carries
+        // its params inline; null sends the caller to them.
         $params = Row::of($row)->string('params');
         if ($params === '') {
             return null;
@@ -205,7 +221,7 @@ final class ViewChangeCoalescer
 
     public function isPending(string $streamingId): bool
     {
-        return $this->table->exist($this->key($streamingId));
+        return $this->number($this->key($streamingId), 'pending') > 0;
     }
 
     /**

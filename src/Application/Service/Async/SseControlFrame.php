@@ -107,8 +107,8 @@ final class SseControlFrame
     /**
      * A view change. With a coalescer the marker means "read the latest view
      * from the coalescer", which is how N rapid changes collapse into one
-     * re-run; `$params` are the command's own view, given only when it does not
-     * wait there, and read only when the coalescer has none for the stream.
+     * re-run; `$params`, when given, are the command's own view, read only
+     * when the coalescer has none for the stream.
      *
      * @param array<string, mixed>|null $params
      * @return array<string, mixed>

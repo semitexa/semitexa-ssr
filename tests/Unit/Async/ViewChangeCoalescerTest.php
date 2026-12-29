@@ -48,6 +48,21 @@ final class ViewChangeCoalescerTest extends TestCase
         // A fresh command after the drain re-arms (transitions 0→1 again → true).
         self::assertTrue($coalescer->submit('str_a', ['q' => 'globex']), 'the next view change re-arms');
         self::assertSame(['q' => 'globex'], $coalescer->consume('str_a'));
+        self::assertNull($coalescer->consume('str_a'), 'and is read once');
+    }
+
+    /** What tells a control that was only late from one whose row went away. */
+    #[Test]
+    public function a_view_is_taken_from_its_reading_to_the_next_one(): void
+    {
+        $coalescer = ViewChangeCoalescer::create(64);
+        $taken = [$coalescer->isTaken('str_a')];
+        foreach (['submit', 'consume', 'submit', 'forget'] as $step) {
+            $step === 'submit' ? $coalescer->submit('str_a', ['page' => 2]) : $coalescer->{$step}('str_a');
+            $taken[] = $coalescer->isTaken('str_a');
+        }
+
+        self::assertSame([false, false, true, false, false], $taken);
     }
 
     #[Test]
@@ -75,23 +90,30 @@ final class ViewChangeCoalescerTest extends TestCase
     {
         $coalescer = ViewChangeCoalescer::create(64);
         $table = (new \ReflectionProperty(ViewChangeCoalescer::class, 'table'))->getValue($coalescer);
-        // Unlocked, a consume() between a submit()'s set and incr leaves this for a moment.
+        // Unlocked, a forget() between a submit()'s set and incr leaves this.
         $table->incr('str_a', 'pending', 1);
 
-        self::assertNull($coalescer->consume('str_a'), 'there is no view to show');
+        self::assertNull($coalescer->consume('str_a'), 'the control carries the params inline');
         self::assertFalse($coalescer->isPending('str_a'));
     }
 
-    /** Unlocked, a consume() that read the row before the view was there deletes it with the view. */
+    /**
+     * Unlocked, a submit() may fall between the two steps of a consume(). It sends no control: one is on its way still.
+     * verify:accept-test-change a_view_deleted_unread_is_put_back_…: consume() deletes no row now, this holds what it was for
+     */
     #[Test]
-    public function a_view_deleted_unread_is_put_back_for_the_control_that_is_sent(): void
+    public function a_view_that_comes_while_the_one_before_it_is_read_is_the_one_read(): void
     {
         $table = new class (64) extends Table {
-            public function incr(string $key, string $column, mixed $incrby = 1): int
+            /** @param array<string, int|string> $value */
+            public function set(string $key, array $value): bool
             {
-                $this->del($key);
+                if (($value['pending'] ?? null) === 0) {
+                    parent::set($key, ['params' => '{"page":3}']);
+                    $this->incr($key, 'pending', 1);
+                }
 
-                return parent::incr($key, $column, $incrby);
+                return parent::set($key, $value);
             }
         };
         $table->column('pending', Table::TYPE_INT, 8);
@@ -99,11 +121,10 @@ final class ViewChangeCoalescerTest extends TestCase
         $table->column('params', Table::TYPE_STRING, 64);
         $table->create();
         $coalescer = new ViewChangeCoalescer($table);
+        self::assertTrue($coalescer->submit('str_a', ['page' => 2]));
 
-        $waits = false;
-        self::assertTrue($coalescer->submit('str_a', ['page' => 2], $waits));
-        self::assertTrue($waits, 'its control brings no view of its own');
-        self::assertSame(['page' => 2], $coalescer->consume('str_a'));
+        self::assertSame(['page' => 3], $coalescer->consume('str_a'));
+        self::assertTrue($coalescer->isTaken('str_a'));
     }
 
     #[Test]

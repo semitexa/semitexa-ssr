@@ -133,7 +133,7 @@ final class ConnectCoordinator
         // Same discipline for a pending view-change: streaming ids are minted
         // random and never reused, so a row left by a disconnect-before-drain
         // would leak in the shared table for the worker's whole life.
-        $this->viewChanges?->consume($streamingId);
+        $this->viewChanges?->forget($streamingId);
 
         // Unsubscribe-on-last: the row is now gone, so desiredChannels() no longer
         // includes this scope's channel WHEN it was the last subscriber; the diff

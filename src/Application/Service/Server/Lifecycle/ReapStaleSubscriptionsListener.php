@@ -140,7 +140,7 @@ final class ReapStaleSubscriptionsListener implements ServerLifecycleListenerInt
             // A pending view-change row is the same crash-orphaned coupling:
             // its streaming id is never reused, so an unswept row leaks for
             // the table's whole life.
-            $viewChanges?->consume($streamingId);
+            $viewChanges?->forget($streamingId);
         }
 
         if ($evicted !== []) {

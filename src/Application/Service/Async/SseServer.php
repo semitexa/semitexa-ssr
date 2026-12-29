@@ -1590,13 +1590,13 @@ final class SseServer implements FeedStreamSinkInterface
 
         // Store the latest view + gate the enqueue. Only the 0→1 command enqueues a
         // control; the owner reads the LATEST params from the coalescer when it
-        // drains, so a coalesced burst re-queries the final view. A view that waits
-        // there is not sent beside it: a control that was only late would bring it
-        // back over a newer one. Coalescing is per streaming_id, so distinct
-        // subscriptions on one session never collide.
-        $waits = false;
-        if ($this->controlRouter()->submitView($sessionId, $streamingId, $params, $waits)) {
-            if (!$this->handOver($sessionId, SseControlFrame::viewChange($streamingId, $waits ? null : $params))) {
+        // drains, so a coalesced burst re-queries the final view; the control's own
+        // params are read only when there is no row, and stay out when they do not
+        // encode, or the frame would not be delivered. Coalescing is per
+        // streaming_id, so distinct subscriptions on one session never collide.
+        if ($this->controlRouter()->submitView($sessionId, $streamingId, $params)) {
+            $inline = json_encode($params) === false ? null : $params;
+            if (!$this->handOver($sessionId, SseControlFrame::viewChange($streamingId, $inline))) {
                 $this->runtime()->viewChangeCoalescer->askAgain($streamingId);
             }
         }

@@ -124,7 +124,7 @@ final class AViewChangeLostOnItsWayTest extends TestCase
         $server->submitViewChange(self::SESSION, ['page' => 2], self::GRID);
         $server->submitViewChange(self::SESSION, ['page' => 3], self::GRID);
 
-        self::assertSame([SseControlFrame::viewChange(self::GRID)], [...$registry->queued(self::SESSION), ...$registry->buffered(self::SESSION)]);
+        self::assertSame([2], array_column(array_column([...$registry->queued(self::SESSION), ...$registry->buffered(self::SESSION)], 'params'), 'page'));
         self::assertSame(3, $this->views->peek(self::GRID)['page'] ?? null);
     }
 
@@ -143,6 +143,20 @@ final class AViewChangeLostOnItsWayTest extends TestCase
         self::assertFalse($asked(6), 'the second one has its own seconds');
         self::assertSame(['page' => 6], $this->views->consume(self::GRID));
         self::assertTrue($asked(7), 'read, the mark is gone');
+        $this->now += ViewChangeCoalescer::PENDING_SECONDS - 1;
+        self::assertFalse($asked(8), 'and the next one has its own seconds as well');
+    }
+
+    /** On a server nobody sets the clock. */
+    #[Test]
+    public function the_time_of_a_mark_is_the_time_of_day(): void
+    {
+        $table = (new \ReflectionProperty(ViewChangeCoalescer::class, 'table'))->getValue($views = ViewChangeCoalescer::create(64));
+        self::assertInstanceOf(Table::class, $table);
+        $before = time();
+        self::assertTrue($views->submit(self::GRID, ['page' => 1]));
+
+        self::assertContains($table->get(self::GRID, 'since'), range($before, time()));
     }
 
     /** The first was only late: whichever of the two comes first, the grid ends on the view asked for last. */
@@ -216,7 +230,7 @@ final class AViewChangeLostOnItsWayTest extends TestCase
         self::assertSame([['page' => 2], ['page' => 3]], $this->shownBy($this->queue->frames[self::SESSION]));
     }
 
-    /** Sent right behind their subscribe, they find no one to hold them a row: each travels with its control, in order. */
+    /** Sent right behind their subscribe, they have no row: each travels with its control, in order. */
     #[Test]
     public function views_asked_for_before_the_grid_is_attached_are_all_shown(): void
     {
@@ -231,13 +245,13 @@ final class AViewChangeLostOnItsWayTest extends TestCase
         self::assertSame([['page' => 2], ['page' => 3]], $this->shownBy($this->queue->frames[self::SESSION]));
     }
 
-    /** It cannot travel, and its mark goes with the control: the next one is answered. */
+    /** It cannot travel and the grid is drawn as it is; its mark goes with the control, and the next one is answered. */
     #[Test]
     public function a_view_that_does_not_encode_holds_up_no_later_one(): void
     {
         $server = $this->server();
         $server->submitViewChange(self::SESSION, ['q' => "\xB1"], self::GRID);
-        self::assertSame([], $this->shownBy($this->queue->frames[self::SESSION]));
+        self::assertSame([[]], $this->shownBy($this->queue->frames[self::SESSION]));
 
         $server->submitViewChange(self::SESSION, ['q' => 'a'], self::GRID);
         self::assertSame([['q' => 'a']], $this->shownBy(array_slice($this->queue->frames[self::SESSION], 1)));

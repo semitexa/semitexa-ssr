@@ -95,6 +95,27 @@ final class ViewChangeCoalescerTest extends TestCase
 
         self::assertNull($coalescer->consume('str_a'), 'the control carries the params inline');
         self::assertFalse($coalescer->isPending('str_a'));
+        self::assertFalse($coalescer->isTaken('str_a'), 'and so does the one of a view that came after it');
+    }
+
+    /** Another worker forgets the subscription between one look at the row and the next. */
+    #[Test]
+    public function a_row_that_goes_while_it_is_looked_at_is_no_taken_view(): void
+    {
+        $table = new class (64) extends Table {
+            public function exist(string $key): bool
+            {
+                return parent::exist($key) && parent::del($key);
+            }
+        };
+        $table->column('pending', Table::TYPE_INT, 8);
+        $table->column('since', Table::TYPE_INT, 8);
+        $table->column('params', Table::TYPE_STRING, 4096);
+        $table->create();
+        $coalescer = new ViewChangeCoalescer($table);
+        self::assertTrue($coalescer->submit('str_a', ['page' => 2]));
+
+        self::assertFalse($coalescer->isTaken('str_a'));
     }
 
     /**

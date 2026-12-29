@@ -106,7 +106,7 @@ final class ViewChangeCoalescerRaceTest extends TestCase
                     $shown = $coalescer->consume('stream') ?? $shown;
                 }
             }
-            $older->set($shown === $coalescer->peek('stream') ? 0 : 1);
+            $older->set($shown !== null && $shown === $coalescer->peek('stream') ? 0 : 1);
         });
         foreach ($children as $pid) {
             pcntl_waitpid($pid, $status);

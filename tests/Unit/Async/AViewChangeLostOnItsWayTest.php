@@ -19,6 +19,7 @@ use Semitexa\Core\Support\Row;
 use Semitexa\Ssr\Application\Service\Async\SseControlFrame;
 use Semitexa\Ssr\Application\Service\Async\SseControlRouter;
 use Semitexa\Ssr\Application\Service\Async\SseFrameFactory;
+use Semitexa\Ssr\Application\Service\Async\SseHeldOpenState;
 use Semitexa\Ssr\Application\Service\Async\SseReRunScope;
 use Semitexa\Ssr\Application\Service\Async\SseRuntime;
 use Semitexa\Ssr\Application\Service\Async\SseServer;
@@ -27,6 +28,7 @@ use Semitexa\Ssr\Application\Service\Async\SseWorkerTables;
 use Semitexa\Ssr\Application\Service\Async\SubscriptionDtoRegistry;
 use Semitexa\Ssr\Application\Service\Async\ViewChangeCoalescer;
 use Semitexa\Ssr\Tests\Unit\Async\Fixture\CountingSessionQueue;
+use Swoole\Http\Response;
 use Swoole\Http\Server;
 use Swoole\Table;
 
@@ -106,6 +108,39 @@ final class AViewChangeLostOnItsWayTest extends TestCase
         }
         self::assertCount(1, $sent, 'page 4 waits for the one page 3 sent');
         self::assertSame([['page' => 4]], $this->shownBy($sent));
+    }
+
+    /** The stream had it and closed, and Redis went away: the table takes it back, or is full. */
+    #[Test]
+    #[TestWith(['drainRedisQueueForSession', true])]
+    #[TestWith(['drainRedisQueueForSession', false])]
+    #[TestWith(['leaveForNext', true])]
+    #[TestWith(['leaveForNext', false])]
+    public function one_a_closing_stream_could_not_leave_is_not_waited_for(string $way, bool $full): void
+    {
+        $frames = self::table(['session_id' => 64, 'worker_id' => 0, 'payload' => 256]);
+        $server = $this->server(self::table(['worker_id' => 0]), $frames);
+        $server->submitViewChange(self::SESSION, ['page' => 2], self::GRID);
+        self::assertFalse($this->views->submit(self::GRID, ['page' => 3]), 'waited for');
+        for ($n = 1; $n <= ($full ? 5000 : 1); $n++) {
+            @$frames->set('other_' . $n, ['session_id' => 'another', 'worker_id' => 7]);
+        }
+        $state = new SseHeldOpenState('', time());
+        $this->queue->duringPop = $state->close(...);
+        $this->queue->takesBack = false;
+        $control = Row::keyedByName((array) json_decode($this->queue->frames[self::SESSION][0], true));
+        $arguments = ['drainRedisQueueForSession' => [self::SESSION, $this->createStub(Response::class), $state], 'leaveForNext' => [self::SESSION, [$control]]];
+        $this->queue->stores = $way !== 'leaveForNext';
+        $this->router()->lost(SseControlFrame::rerun(self::GRID, 'leads'));
+        self::assertFalse($this->views->submit(self::GRID, ['page' => 3]), 'a refused frame of another kind says nothing of the view');
+
+        (new \ReflectionMethod(SseServer::class, $way))->invoke($server, ...$arguments[$way]);
+
+        $held = array_unique(array_column(iterator_to_array($frames), 'session_id'));
+        sort($held);
+        self::assertSame($full ? ['another'] : ['another', self::SESSION], $held, 'where it is');
+        self::assertSame(3, $this->views->peek(self::GRID)['page'] ?? null, 'its view stays');
+        self::assertSame($full, $this->views->submit(self::GRID, ['page' => 4]));
     }
 
     /** Its stream is on this worker, or there is none and no shared table to wait in. */
@@ -288,7 +323,7 @@ final class AViewChangeLostOnItsWayTest extends TestCase
                 return true;
             }
         };
-        $router = new SseControlRouter($this->runtime, new SseFrameFactory(), new SseSessionRegistry(), new SseReRunScope());
+        $router = $this->router();
         foreach ($frames as $frame) {
             $control = json_decode($frame, true);
             self::assertIsArray($control);
@@ -296,6 +331,11 @@ final class AViewChangeLostOnItsWayTest extends TestCase
         }
 
         return $views;
+    }
+
+    private function router(): SseControlRouter
+    {
+        return new SseControlRouter($this->runtime, new SseFrameFactory(), new SseSessionRegistry(), new SseReRunScope());
     }
 
     /** This worker, number 1, holds no stream. */

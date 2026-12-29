@@ -405,7 +405,7 @@ final class SseServer implements FeedStreamSinkInterface
             return;
         }
         foreach ($frames as $frame) {
-            $this->handOver($sessionId, $frame, tablesOnly: true);
+            $this->handOver($sessionId, $frame, tablesOnly: true) || $this->controlRouter()->lost($frame);
         }
     }
 
@@ -1074,8 +1074,9 @@ final class SseServer implements FeedStreamSinkInterface
 
             $data = SseFrameFactory::decodeQueued($raw);
             if ($data !== null && !$this->pass($sessionId, $response, $data, $state)) {
-                if (!$queue->pushRaw($sessionId, $raw)) { // back to the head, for the stream that comes next
-                    $this->handOver($sessionId, $data, tablesOnly: true); // which reads what is parked before what Redis holds
+                // Back to the head, for the stream that comes next, which reads what is parked before what Redis holds.
+                if (!$queue->pushRaw($sessionId, $raw) && !$this->handOver($sessionId, $data, tablesOnly: true)) {
+                    $this->controlRouter()->lost($data);
                 }
                 $state->close();
 
@@ -1595,7 +1596,7 @@ final class SseServer implements FeedStreamSinkInterface
         // so distinct subscriptions on one session never collide.
         $control = $this->controlRouter()->submitView($sessionId, $streamingId, $params);
         if ($control !== null && !$this->handOver($sessionId, $control)) {
-            $this->runtime()->viewChangeCoalescer->askAgain($streamingId);
+            $this->controlRouter()->lost($control);
         }
 
         return true;

@@ -157,12 +157,15 @@ final class ViewChangeCoalescer
         $this->exclusively(fn (): bool => $this->table->exist($key) && $this->table->set($key, ['since' => 0]));
     }
 
-    /** Whether the latest view was read and none came after it: a control of a view put here is a late one now. */
+    /**
+     * Whether the latest view was read and none came after it: a control of a view put here is a late one now.
+     * A row without params gave no view to anybody ({@see self::consume()}).
+     */
     public function isTaken(string $streamingId): bool
     {
-        $key = $this->key($streamingId);
+        $row = $this->table->get($this->key($streamingId)); // at once: a forget() between two reads is no taken view
 
-        return $this->table->exist($key) && $this->number($key, 'pending') === 0;
+        return is_array($row) && ($row['pending'] ?? null) === 0 && ($row['params'] ?? '') !== '';
     }
 
     /** The subscription is gone, and its row with it. */

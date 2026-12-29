@@ -420,6 +420,18 @@ final class SseControlRouter
     }
 
     /**
+     * A frame that is known to have gone nowhere. A view change among them is not waited for: the next one asks at once.
+     *
+     * @param array<string, mixed> $frame
+     */
+    public function lost(array $frame): void
+    {
+        if (SseControlFrame::kindOf($frame) === SseControlFrame::VIEWCHANGE) {
+            $this->runtime->viewChangeCoalescer?->askAgain(Row::of($frame)->string('streaming_id'));
+        }
+    }
+
+    /**
      * The session a subscription belongs to, or null when no worker holds it.
      * The live context answers on its own worker without a table read.
      */

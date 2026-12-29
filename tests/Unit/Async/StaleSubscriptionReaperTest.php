@@ -71,6 +71,7 @@ final class StaleSubscriptionReaperTest extends TestCase
         self::assertTrue($coalescer->isPending('sse_orphan'));
         $views = ViewChangeCoalescer::create(64);
         $views->submit('sse_orphan', ['page' => 2]);
+        self::assertSame(1, $views->count());
 
         $now = time();
         $reaped = ReapStaleSubscriptionsListener::sweep($table, $coalescer, 660, $now + 700, $views);

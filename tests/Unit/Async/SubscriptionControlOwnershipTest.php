@@ -271,7 +271,7 @@ final class SubscriptionControlOwnershipTest extends TestCase
     #[Test]
     public function no_row_of_views_outlives_its_subscription(): void
     {
-        $left = [];
+        $had = $left = [];
         foreach ([false, true] as $read) {
             foreach ([false, true] as $refused) {
                 $this->router->attach(new SubscriptionRecord(self::SUB, self::A, 'default', ['leads'], 'blob'), self::context(self::A));
@@ -279,6 +279,7 @@ final class SubscriptionControlOwnershipTest extends TestCase
                 if ($read) {
                     $this->views->consume(self::SUB);
                 }
+                $had[] = $this->views->count();
                 if ($refused) {
                     $this->table->remove(self::SUB);
                     self::assertSame([self::SUB], $this->runtime->connectCoordinator?->releaseLocalContexts(self::A, PHP_INT_MAX));
@@ -289,7 +290,7 @@ final class SubscriptionControlOwnershipTest extends TestCase
             }
         }
 
-        self::assertSame([0, 0, 0, 0], $left);
+        self::assertSame([[1, 1, 1, 1], [0, 0, 0, 0]], [$had, $left]);
     }
 
     #[Test]

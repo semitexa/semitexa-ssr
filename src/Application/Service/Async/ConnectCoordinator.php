@@ -130,10 +130,10 @@ final class ConnectCoordinator
         // it both reaps the row and frees a later stream's signal to enqueue afresh.
         $this->coalescer->clearPending($streamingId);
 
-        // Same discipline for a pending view-change: streaming ids are minted
-        // random and never reused, so a row left by a disconnect-before-drain
-        // would leak in the shared table for the worker's whole life.
-        $this->viewChanges?->consume($streamingId);
+        // Same discipline for the row of its views: only the page itself takes
+        // its random streaming id again, when it reconnects, so a row left here
+        // would leak in the shared table for the server's whole life.
+        $this->viewChanges?->forget($streamingId);
 
         // Unsubscribe-on-last: the row is now gone, so desiredChannels() no longer
         // includes this scope's channel WHEN it was the last subscriber; the diff
@@ -227,6 +227,7 @@ final class ConnectCoordinator
         foreach (SubscriptionDtoRegistry::streamingIdsOf($sessionId) as $streamingId) {
             if ($this->subscriptions->get($streamingId) === null) { // the full table refused it
                 SubscriptionDtoRegistry::remove($streamingId);
+                $this->viewChanges?->forget($streamingId); // no other worker holds it, and no reaper sees it
                 $released[] = $streamingId;
             }
         }

@@ -405,7 +405,7 @@ final class SseServer implements FeedStreamSinkInterface
             return;
         }
         foreach ($frames as $frame) {
-            $this->park($sessionId, $frame);
+            $this->handOver($sessionId, $frame, tablesOnly: true) || $this->controlRouter()->lost($frame);
         }
     }
 
@@ -1074,8 +1074,9 @@ final class SseServer implements FeedStreamSinkInterface
 
             $data = SseFrameFactory::decodeQueued($raw);
             if ($data !== null && !$this->pass($sessionId, $response, $data, $state)) {
-                if (!$queue->pushRaw($sessionId, $raw)) { // back to the head, for the stream that comes next
-                    $this->park($sessionId, $data); // which reads what is parked before what Redis holds
+                // Back to the head, for the stream that comes next, which reads what is parked before what Redis holds.
+                if (!$queue->pushRaw($sessionId, $raw) && !$this->handOver($sessionId, $data, tablesOnly: true)) {
+                    $this->controlRouter()->lost($data);
                 }
                 $state->close();
 
@@ -1205,54 +1206,57 @@ final class SseServer implements FeedStreamSinkInterface
      */
     public function deliver(string $sessionId, array $data): void
     {
+        $this->handOver($sessionId, $data);
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     * @param bool $tablesOnly leave it in the shared tables, read before what Redis holds
+     * @return bool false when it is known to go nowhere: a full table refused it
+     */
+    private function handOver(string $sessionId, array $data, bool $tablesOnly = false): bool
+    {
         $sessionId = trim($sessionId);
         if ($sessionId === '') {
-            return;
+            return false;
         }
 
         // Same worker has the SSE connection, and it is the session's current one
         // (a dead connection left here after a reconnect elsewhere is not).
-        if ($this->sessionRegistry()->isOpen($sessionId) && $this->workerTables()->ownedHere($sessionId)) {
+        if (!$tablesOnly && $this->sessionRegistry()->isOpen($sessionId) && $this->workerTables()->ownedHere($sessionId)) {
             $this->sessionRegistry()->enqueue($sessionId, $data);
-            return;
+            return true;
         }
 
         // Cross-worker / cross-server: use the Redis queue when available. Any
         // failure falls through to the Swoole-table path below rather than
         // dropping the frame.
-        if ($this->redisSessionQueue()->tryPush($sessionId, $data)) {
-            return;
+        if (!$tablesOnly && $this->redisSessionQueue()->tryPush($sessionId, $data)) {
+            return true;
         }
 
-        $this->park($sessionId, $data);
-    }
-
-    /**
-     * Without Redis: the Swoole tables, of a single server only. The frame goes to the worker that
-     * holds the session, this one too: a held stream looks nowhere else, and may have replaced the
-     * one that leaves the frame. With no such worker it waits for the page's next connection.
-     *
-     * @param array<string, mixed> $data
-     */
-    private function park(string $sessionId, array $data): void
-    {
+        // Without Redis: the Swoole tables, of a single server only. The frame goes to the worker that
+        // holds the session, this one too: a held stream looks nowhere else, and may have replaced the
+        // one that leaves the frame. With no such worker it waits for the page's next connection.
         $tables = $this->workerTables();
         if ($tables->canRouteCrossWorker()) {
             $targetWorkerId = $tables->ownerWorkerId($sessionId);
             // A frame a full table refuses is dropped and said, not parked where only a
             // reconnect reads it, after the frames that followed it.
             if ($targetWorkerId !== null) {
-                $tables->queueForWorker($sessionId, $targetWorkerId, $data);
-
-                return;
+                return $tables->queueForWorker($sessionId, $targetWorkerId, $data);
             }
         }
 
         // A frame the full pending table refuses is dropped (said): buffered, it would replay before older pending ones.
-        if ($tables->queuePending($sessionId, $data) || $tables->pendingWasFull()) {
-            return;
+        $held = $tables->queuePending($sessionId, $data);
+        if (!$held && !$tables->pendingWasFull()) {
+            $this->sessionRegistry()->buffer($sessionId, $data);
+
+            return true;
         }
-        $this->sessionRegistry()->buffer($sessionId, $data);
+
+        return $held;
     }
 
     public function broadcast(string $sessionId, string $handlerKey, object $resource): void
@@ -1588,13 +1592,11 @@ final class SseServer implements FeedStreamSinkInterface
         // Store the latest view + gate the enqueue. Only the 0→1 command enqueues a
         // control; the owner reads the LATEST params from the coalescer when it
         // drains, so a coalesced burst re-queries the final view; the control's own
-        // params are read only when the row has none (a consume() raced an unlocked
-        // submit()), and stay out when they do not encode, or the frame would not
-        // be delivered and the pending mark never clear. Coalescing is per
-        // streaming_id, so distinct subscriptions on one session never collide.
-        if ($this->controlRouter()->submitView($sessionId, $streamingId, $params)) {
-            $inline = json_encode($params) === false ? null : $params;
-            $this->deliver($sessionId, SseControlFrame::viewChange($streamingId, $inline));
+        // params are read only when there is no row. Coalescing is per streaming_id,
+        // so distinct subscriptions on one session never collide.
+        $control = $this->controlRouter()->submitView($sessionId, $streamingId, $params);
+        if ($control !== null && !$this->handOver($sessionId, $control)) {
+            $this->controlRouter()->lost($control);
         }
 
         return true;

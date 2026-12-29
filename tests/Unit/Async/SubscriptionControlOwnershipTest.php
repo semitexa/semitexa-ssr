@@ -221,11 +221,11 @@ final class SubscriptionControlOwnershipTest extends TestCase
         // B named the id while nobody held it: its control is queued, but it
         // armed nothing. A subscribed the id before that control drained.
         $this->router->handle(self::A, self::A_SOCKET, SseControlFrame::unsubscribe(self::SUB));
-        self::assertTrue($this->router->submitView(self::B, self::SUB, ['page' => 99]), 'queued with its own params');
+        self::assertSame(SseControlFrame::viewChange(self::SUB, ['page' => 99]), $this->router->submitView(self::B, self::SUB, ['page' => 99]), 'queued with its own params');
         self::assertFalse($this->views->isPending(self::SUB), 'no mark waits for a control only B holds');
         $this->router->attach(new SubscriptionRecord(self::SUB, self::A, 'default', ['leads'], 'blob'), self::context(self::A));
 
-        self::assertTrue($this->router->submitView(self::A, self::SUB, ['page' => 2]), "A's view enqueues its control");
+        self::assertSame(SseControlFrame::viewChange(self::SUB, ['page' => 2], coalesced: true), $this->router->submitView(self::A, self::SUB, ['page' => 2]), "A's view enqueues its control");
         $this->router->handle(self::B, self::B_SOCKET, SseControlFrame::viewChange(self::SUB, ['page' => 99]));
 
         self::assertSame([], $this->reRuns());
@@ -234,6 +234,63 @@ final class SubscriptionControlOwnershipTest extends TestCase
 
         $this->router->handle(self::A, self::A_SOCKET, SseControlFrame::viewChange(self::SUB));
         self::assertSame([[self::A, ['page' => 2]]], $this->reRuns());
+    }
+
+    /** The page connects again and a page is pressed before the old connection is gone, which takes the row with it. */
+    #[Test]
+    public function a_view_pressed_while_the_old_connection_still_closes_is_shown(): void
+    {
+        $control = $this->router->submitView(self::A, self::SUB, ['page' => 3]);
+        self::assertNotNull($control);
+        $this->runtime->connectCoordinator?->onDisconnect(self::SUB);
+        $this->router->attach(new SubscriptionRecord(self::SUB, self::A, 'default', ['leads'], 'blob'), self::context(self::A));
+
+        $this->router->handle(self::A, self::A_SOCKET, $control);
+
+        self::assertSame([[self::A, ['page' => 3]]], $this->reRuns());
+    }
+
+    /**
+     * A command that reached a worker or a server where nobody knows the grid never saw the row: what the row says of
+     * another view says nothing of it.
+     */
+    #[Test]
+    public function only_a_view_that_was_put_in_the_row_is_late_when_the_row_was_read(): void
+    {
+        $this->views->submit(self::SUB, ['page' => 2]);
+        $this->views->consume(self::SUB);
+
+        foreach ([[3, false], [4, false], [2, true]] as [$page, $coalesced]) {
+            $this->router->handle(self::A, self::A_SOCKET, SseControlFrame::viewChange(self::SUB, ['page' => $page], $coalesced));
+        }
+
+        self::assertSame([[self::A, ['page' => 3]], [self::A, ['page' => 4]]], $this->reRuns());
+    }
+
+    /** Whether its last view was read or not, and also when the full subscription table had refused it, where no reaper looks. */
+    #[Test]
+    public function no_row_of_views_outlives_its_subscription(): void
+    {
+        $had = $left = [];
+        foreach ([false, true] as $read) {
+            foreach ([false, true] as $refused) {
+                $this->router->attach(new SubscriptionRecord(self::SUB, self::A, 'default', ['leads'], 'blob'), self::context(self::A));
+                $this->views->submit(self::SUB, ['page' => 2]);
+                if ($read) {
+                    $this->views->consume(self::SUB);
+                }
+                $had[] = $this->views->count();
+                if ($refused) {
+                    $this->table->remove(self::SUB);
+                    self::assertSame([self::SUB], $this->runtime->connectCoordinator?->releaseLocalContexts(self::A, PHP_INT_MAX));
+                } else {
+                    $this->runtime->connectCoordinator?->onDisconnect(self::SUB);
+                }
+                $left[] = $this->views->count();
+            }
+        }
+
+        self::assertSame([[1, 1, 1, 1], [0, 0, 0, 0]], [$had, $left]);
     }
 
     #[Test]

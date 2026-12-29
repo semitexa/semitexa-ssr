@@ -33,7 +33,7 @@ final class ViewChangeCoalescerRaceTest extends TestCase
             $stuck += $this->burstLeavesItStuck() ? 1 : 0;
         }
 
-        self::assertSame(0, $stuck, "{$stuck} of " . self::RUNS . ' bursts left a pending row with no control in flight');
+        self::assertSame(0, $stuck, "{$stuck} of " . self::RUNS . ' bursts left a pending row with no control in flight, or an older view shown');
     }
 
     #[Test]
@@ -47,7 +47,7 @@ final class ViewChangeCoalescerRaceTest extends TestCase
             $stuck += $this->burstLeavesItStuck(new ViewChangeCoalescer($table)) ? 1 : 0;
         }
 
-        self::assertSame(0, $stuck, "{$stuck} of " . self::RUNS . ' unlocked bursts left a pending row with no control in flight');
+        self::assertSame(0, $stuck, "{$stuck} of " . self::RUNS . ' unlocked bursts left a pending row with no control in flight, or an older view shown');
     }
 
     #[Test]
@@ -97,13 +97,16 @@ final class ViewChangeCoalescerRaceTest extends TestCase
                 }
             });
         }
-        $children[] = $this->fork(static function () use ($coalescer, $inFlight, $finished): void {
+        $older = new Atomic(0);
+        $children[] = $this->fork(static function () use ($coalescer, $inFlight, $finished, $older): void {
+            $shown = null;
             while ($finished->get() < self::WORKERS || $inFlight->get() > 0) {
                 if ($inFlight->get() > 0) {
                     $inFlight->sub(1);
-                    $coalescer->consume('stream');
+                    $shown = $coalescer->consume('stream') ?? $shown;
                 }
             }
+            $older->set($shown !== null && $shown === $coalescer->peek('stream') ? 0 : 1);
         });
         foreach ($children as $pid) {
             pcntl_waitpid($pid, $status);
@@ -111,7 +114,7 @@ final class ViewChangeCoalescerRaceTest extends TestCase
         }
 
         // Nothing is in flight now: the next command must open the gate again.
-        return !$coalescer->submit('stream', ['q' => 'after']);
+        return $older->get() === 1 || !$coalescer->submit('stream', ['q' => 'after']);
     }
 
     private function fork(\Closure $body): int

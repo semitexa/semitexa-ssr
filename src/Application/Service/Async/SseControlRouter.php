@@ -182,8 +182,10 @@ final class SseControlRouter
      *
      * The coalescer holds the latest view when several changes arrived in quick
      * succession; the inline `params` are read when it has none: no coalescer
-     * is wired, or a consume() raced an unlocked submit() (see
-     * ViewChangeCoalescer::consume()). Note the asymmetry with re-run: `consume()` already
+     * is wired, the command found no owner, there was no room, or the row went with
+     * the connection before this one. A control whose view was put there and is taken
+     * is a late one: another was asked for in its place, and brought that view or a
+     * newer one. Note the asymmetry with re-run: `consume()` already
      * clears the pending mark, so there is nothing to clear afterwards.
      *
      * @param array<string, mixed> $data
@@ -203,7 +205,11 @@ final class SseControlRouter
             return $this->refuseForeign($sessionId, $streamingId, SseControlFrame::VIEWCHANGE);
         }
 
-        $override = $this->runtime->viewChangeCoalescer?->consume($streamingId);
+        $views = $this->runtime->viewChangeCoalescer;
+        if (($data['coalesced'] ?? false) === true && $views?->isTaken($streamingId) === true) {
+            return SseControlFrame::HANDLED_CONTINUE;
+        }
+        $override = $views?->consume($streamingId);
         if ($override === null) {
             $inline = $data['params'] ?? null;
             $override = is_array($inline) ? Row::keyedByName($inline) : [];
@@ -378,8 +384,9 @@ final class SseControlRouter
 
     /**
      * The intake half of a view change, on whichever worker took the command:
-     * store its view as the stream's latest and say whether a control must be
-     * enqueued for it ({@see ViewChangeCoalescer::submit()}).
+     * store its view as the stream's latest and give the control that must be
+     * enqueued for it, or null ({@see ViewChangeCoalescer::submit()}). Params that
+     * do not encode stay out of it, or the control would not be delivered.
      *
      * The slot and its pending mark are keyed by streaming_id alone and belong
      * to the subscription's owner, so only the owner writes them:
@@ -392,20 +399,36 @@ final class SseControlRouter
      *    and every later view of that owner would coalesce into it.
      *
      * @param array<string, mixed> $params
+     * @return array<string, mixed>|null
      */
-    public function submitView(string $sessionId, string $streamingId, array $params): bool
+    public function submitView(string $sessionId, string $streamingId, array $params): ?array
     {
+        $own = json_encode($params) === false ? null : $params;
         $owner = $this->ownerOf($streamingId);
         if ($owner === null) {
-            return true;
+            return SseControlFrame::viewChange($streamingId, $own);
         }
         if ($owner !== $sessionId) {
             $this->refuseForeign($sessionId, $streamingId, SseControlFrame::VIEWCHANGE);
 
-            return false;
+            return null;
         }
 
-        return $this->runtime->viewChangeCoalescer?->submit($streamingId, $params) === true;
+        return $this->runtime->viewChangeCoalescer?->submit($streamingId, $params) === true
+            ? SseControlFrame::viewChange($streamingId, $own, coalesced: true)
+            : null;
+    }
+
+    /**
+     * A frame that is known to have gone nowhere. A view change among them is not waited for: the next one asks at once.
+     *
+     * @param array<string, mixed> $frame
+     */
+    public function lost(array $frame): void
+    {
+        if (SseControlFrame::kindOf($frame) === SseControlFrame::VIEWCHANGE) {
+            $this->runtime->viewChangeCoalescer?->askAgain(Row::of($frame)->string('streaming_id'));
+        }
     }
 
     /**

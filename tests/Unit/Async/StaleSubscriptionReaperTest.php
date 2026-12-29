@@ -8,6 +8,7 @@ use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Ssr\Application\Service\Async\RerunCoalescer;
 use Semitexa\Ssr\Application\Service\Async\SubscriptionTable;
+use Semitexa\Ssr\Application\Service\Async\ViewChangeCoalescer;
 use Semitexa\Ssr\Application\Service\Server\Lifecycle\ReapStaleSubscriptionsListener;
 use Semitexa\Ssr\Domain\Model\SubscriptionRecord;
 
@@ -68,13 +69,17 @@ final class StaleSubscriptionReaperTest extends TestCase
         // onDisconnect never cleared it. The sweep is the backstop that does.
         $coalescer->requestRerun('sse_orphan');
         self::assertTrue($coalescer->isPending('sse_orphan'));
+        $views = ViewChangeCoalescer::create(64);
+        $views->submit('sse_orphan', ['page' => 2]);
+        self::assertSame(1, $views->count());
 
         $now = time();
-        $reaped = ReapStaleSubscriptionsListener::sweep($table, $coalescer, 660, $now + 700);
+        $reaped = ReapStaleSubscriptionsListener::sweep($table, $coalescer, 660, $now + 700, $views);
 
         self::assertSame(1, $reaped);
         self::assertFalse($table->has('sse_orphan'), 'tier-1 orphan row evicted');
         self::assertFalse($coalescer->isPending('sse_orphan'), 'coupled coalescer pending mark cleared');
+        self::assertSame(0, $views->count(), 'and the row of its view');
     }
 
     // -----------------------------------------------------------------------

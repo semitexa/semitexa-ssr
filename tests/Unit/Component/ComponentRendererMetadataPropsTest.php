@@ -14,6 +14,7 @@ use Semitexa\Ssr\Application\Service\Template\ModuleTemplateCatalog;
 use Semitexa\Ssr\Application\Service\Template\ModuleTemplateRegistry;
 use Semitexa\Ssr\Domain\Contract\DataProviderInterface;
 use Semitexa\Ssr\Domain\Model\DataProviderContext;
+use Semitexa\Ssr\Tests\Support\SetsAsideStatics;
 use Twig\Environment as TwigEnvironment;
 use Twig\Loader\ArrayLoader;
 
@@ -30,8 +31,11 @@ final class CrmptStaticProvider implements DataProviderInterface
 
 final class ComponentRendererMetadataPropsTest extends TestCase
 {
+    use SetsAsideStatics;
+
     protected function setUp(): void
     {
+        $this->setAsideStatics([[ComponentRegistry::class, 'catalog'], [ComponentRenderer::class, 'renderer'], [ModuleTemplateRegistry::class, 'catalog']]);
         CrmptStaticProvider::$returnData = [];
         $this->resetRegistries();
         $this->markRegistryInitialized();
@@ -40,19 +44,7 @@ final class ComponentRendererMetadataPropsTest extends TestCase
 
     protected function tearDown(): void
     {
-        $this->resetRegistries();
-        ComponentRenderer::setDataProviderRegistry(null);
-        ComponentRenderer::setCurrentRequest(null);
-        $catalog = (new \ReflectionClass(ModuleTemplateRegistry::class))
-            ->getProperty('catalog')->getValue();
-        if (!$catalog instanceof ModuleTemplateCatalog) {
-            $catalog = new ModuleTemplateCatalog();
-            ModuleTemplateRegistry::setCatalog($catalog);
-        }
-        $ref = new \ReflectionClass($catalog);
-        $ref->getProperty('twig')->setValue($catalog, null);
-        $ref->getProperty('loader')->setValue($catalog, null);
-        $ref->getProperty('initialized')->setValue($catalog, false);
+        $this->putBackStatics();
     }
 
     private function resetRegistries(): void

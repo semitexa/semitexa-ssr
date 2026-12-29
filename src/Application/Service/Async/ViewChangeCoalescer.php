@@ -68,12 +68,12 @@ final class ViewChangeCoalescer
     public const PENDING_SECONDS = 5;
 
     /**
-     * Makes submit() and consume() exclusive across workers, so the params a
-     * consume() reads are the latest a submit() wrote. Liveness does not rest
-     * on it: submit() writes the params before its incr, so a stream is never
-     * left with a pending row and no control in flight, locked or not (an
-     * incr-then-set order did that in 247 of 300 bursts at 4 workers).
-     * A row-level compare-and-set would do without it (Swoole 6.3).
+     * Makes submit() and consume() exclusive across workers. Neither liveness
+     * nor the latest view rests on it: submit() writes the params before its
+     * incr, so a stream is never left with a pending row and no control in
+     * flight (an incr-then-set order did that in 247 of 300 bursts at 4
+     * workers), and consume() marks before it reads, so what it reads is the
+     * last view written or that one has a control of its own.
      */
     private readonly ?Lock $lock;
 
@@ -133,7 +133,7 @@ final class ViewChangeCoalescer
         // a pending >= 1 row is only ever made by the incr that returns 1, whose
         // caller enqueues the control that will consume it. Even unlocked (a
         // lock timeout), a consume() between the two cannot leave a pending row
-        // with no control in flight; the lock keeps the LATEST params exact.
+        // with no control in flight.
         $params = self::encode($params);
         $now = $this->clock === null ? time() : ($this->clock)();
 
@@ -157,7 +157,7 @@ final class ViewChangeCoalescer
         $this->exclusively(fn (): bool => $this->table->exist($key) && $this->table->set($key, ['since' => 0]));
     }
 
-    /** Whether the latest view was read and none came after it: a control that comes now is a late one. */
+    /** Whether the latest view was read and none came after it: a control of a view put here is a late one now. */
     public function isTaken(string $streamingId): bool
     {
         $key = $this->key($streamingId);
@@ -246,13 +246,11 @@ final class ViewChangeCoalescer
 
     /**
      * Run $section under the lock, waiting at most LOCK_WAIT_SECONDS. The
-     * section is two table operations, so a longer wait means the holder
+     * section is a few table operations, so a longer wait means the holder
      * died inside it (killed, out of memory) and the process-shared mutex
      * will never be released: the section then runs unlocked, and this
      * process says so once, instead of every worker blocking on every command
-     * until the server restarts. Unlocked, a stream still follows every later
-     * command (see submit()), and a burst at worst re-runs with an older view
-     * of the same burst instead of the latest.
+     * until the server restarts. What holds without it: {@see $lock}.
      *
      * @template T
      * @param \Closure(): T $section

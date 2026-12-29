@@ -135,15 +135,15 @@ final class AViewChangeLostOnItsWayTest extends TestCase
         $asked = fn (int $page): bool => $this->views->submit(self::GRID, ['page' => $page]);
 
         self::assertSame([true, false], [$asked(1), $asked(2)]);
-        $this->now += ViewChangeCoalescer::PENDING_SECONDS - 1;
+        $this->now += 4;
         self::assertFalse($asked(3), 'it may still be on its way');
-        $this->now += 1;
+        $this->now += 1; // five, as the changelog says
         self::assertSame([true, false], [$asked(4), $asked(5)], 'asked again, and the burst still collapses');
-        $this->now += ViewChangeCoalescer::PENDING_SECONDS - 1;
+        $this->now += 4;
         self::assertFalse($asked(6), 'the second one has its own seconds');
         self::assertSame(['page' => 6], $this->views->consume(self::GRID));
         self::assertTrue($asked(7), 'read, the mark is gone');
-        $this->now += ViewChangeCoalescer::PENDING_SECONDS - 1;
+        $this->now += 4;
         self::assertFalse($asked(8), 'and the next one has its own seconds as well');
     }
 

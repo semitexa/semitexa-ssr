@@ -111,9 +111,10 @@ final class SseControlFrame
      * when the coalescer has none for the stream.
      *
      * @param array<string, mixed>|null $params
+     * @param bool $coalesced the view was put into the coalescer as well: found taken there, it was shown
      * @return array<string, mixed>
      */
-    public static function viewChange(string $streamingId, ?array $params = null): array
+    public static function viewChange(string $streamingId, ?array $params = null, bool $coalesced = false): array
     {
         $frame = [
             self::KEY => self::VIEWCHANGE,
@@ -122,6 +123,9 @@ final class SseControlFrame
 
         if ($params !== null) {
             $frame['params'] = $params;
+        }
+        if ($coalesced) {
+            $frame['coalesced'] = true;
         }
 
         return $frame;

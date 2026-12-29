@@ -9,10 +9,12 @@ use Semitexa\Core\Environment;
 use Semitexa\Core\Attribute\AsService;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Psr\Container\ContainerInterface;
+use Semitexa\Core\Log\StaticLoggerBridge;
 use Semitexa\Core\ModuleRegistry;
 use Semitexa\Core\Pipeline\RequestTracerInterface;
 use Semitexa\Core\Pipeline\SafeRequestTracer;
 use Semitexa\Core\Support\ProjectRoot;
+use Semitexa\Ssr\Application\Service\Extension\TwigExtensionRegistry;
 use Twig\Environment as TwigEnvironment;
 use Twig\Loader\FilesystemLoader;
 use Twig\Loader\LoaderInterface;
@@ -221,6 +223,18 @@ final class ModuleTemplateCatalog
             }
         }
 
+        // Custom Twig extensions from modules
+        TwigExtensionRegistry::initialize();
+        $functions = TwigExtensionRegistry::getFunctions();
+        $filters = TwigExtensionRegistry::getFilters();
+        $unkept = TwigCallablesKey::decidedWhileCompiling($functions);
+        if ($unkept !== []) {
+            StaticLoggerBridge::info('ssr', 'compiled_pages_not_kept', [
+                'functions' => $unkept,
+                'why' => 'an option of theirs is code that decides while a page is compiled (is_safe_callback, parser_callable, node_class): each worker compiles its pages itself. An is_safe list keeps them.',
+            ]);
+        }
+
         // Per-request theme chain walking: always wrap the FilesystemLoader so
         // late-bound resolver changes are observed by the active Twig
         // environment. When no resolver is configured, return an empty chain
@@ -236,10 +250,12 @@ final class ModuleTemplateCatalog
             fn (): ?RequestTracerInterface => SafeRequestTracer::wrap(
                 $this->resolveOptionalTracer(),
             ),
+            // A page compiled with a function's old method calls it by name.
+            $unkept === [] ? TwigCallablesKey::of($functions, $filters) : bin2hex(random_bytes(8)),
         );
         $this->loader = $effectiveLoader;
 
-        $cacheDir = $this->getWritableCacheDir();
+        $cacheDir = $unkept === [] ? $this->getWritableCacheDir() : null;
 
         $twig = new TwigEnvironment($effectiveLoader, [
             'cache' => $cacheDir ?? false,
@@ -265,7 +281,12 @@ final class ModuleTemplateCatalog
             $ssePort = 9503;
         }
         $twig->addGlobal('sse_port', $ssePort);
-        $this->registerFunctions($twig);
+        foreach ($functions as $name => $def) {
+            $twig->addFunction(new TwigFunction($name, $def['callback'], $def['options']));
+        }
+        foreach ($filters as $name => $callback) {
+            $twig->addFilter(new \Twig\TwigFilter($name, $callback));
+        }
 
         // A value printed right after `href="` (any URL attribute) cannot carry a
         // javascript: URL. The filter keeps whatever safety its input had, so
@@ -383,20 +404,6 @@ final class ModuleTemplateCatalog
         }
 
         return null;
-    }
-
-    private function registerFunctions(TwigEnvironment $twig): void
-    {
-        // Custom Twig Extensions from modules
-        \Semitexa\Ssr\Application\Service\Extension\TwigExtensionRegistry::initialize();
-
-        foreach (\Semitexa\Ssr\Application\Service\Extension\TwigExtensionRegistry::getFunctions() as $name => $def) {
-            $twig->addFunction(new TwigFunction($name, $def['callback'], $def['options']));
-        }
-
-        foreach (\Semitexa\Ssr\Application\Service\Extension\TwigExtensionRegistry::getFilters() as $name => $callback) {
-            $twig->addFilter(new \Twig\TwigFilter($name, $callback));
-        }
     }
 
     /**

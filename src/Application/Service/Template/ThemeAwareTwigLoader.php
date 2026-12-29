@@ -44,6 +44,8 @@ final class ThemeAwareTwigLoader implements LoaderInterface
         private readonly FilesystemLoader $delegate,
         \Closure $chainResolver,
         ?\Closure $tracerResolver = null,
+        /** What the templates are compiled with besides themselves ({@see TwigCallablesKey}). */
+        private readonly string $compiledWith = '',
     ) {
         $this->chainResolver = $chainResolver;
         // Same late-binding shape as the chain resolver: the loader lives for
@@ -108,9 +110,9 @@ final class ThemeAwareTwigLoader implements LoaderInterface
             // identically-named templates resolved from different themes
             // across requests, and what it says, so a changed override that
             // arrived with an old mtime is compiled again (TemplateContentKey).
-            return 'theme-aware:' . $override . ':' . $this->contentKey->of($override);
+            return 'theme-aware:' . $override . ':' . $this->contentKey->of($override) . ':' . $this->compiledWith;
         }
-        return $this->delegate->getCacheKey($name);
+        return $this->delegate->getCacheKey($name) . ':' . $this->compiledWith;
     }
 
     public function isFresh(string $name, int $time): bool

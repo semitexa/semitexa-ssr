@@ -9,6 +9,7 @@ use Semitexa\Core\Environment;
 use Semitexa\Core\Attribute\AsService;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Psr\Container\ContainerInterface;
+use Semitexa\Core\Log\StaticLoggerBridge;
 use Semitexa\Core\ModuleRegistry;
 use Semitexa\Core\Pipeline\RequestTracerInterface;
 use Semitexa\Core\Pipeline\SafeRequestTracer;
@@ -226,6 +227,13 @@ final class ModuleTemplateCatalog
         TwigExtensionRegistry::initialize();
         $functions = TwigExtensionRegistry::getFunctions();
         $filters = TwigExtensionRegistry::getFilters();
+        $unkept = TwigCallablesKey::decidedWhileCompiling($functions);
+        if ($unkept !== []) {
+            StaticLoggerBridge::info('ssr', 'compiled_pages_not_kept', [
+                'functions' => $unkept,
+                'why' => 'an option of theirs is code that decides while a page is compiled (is_safe_callback, parser_callable, node_class): each worker compiles its pages itself. An is_safe list keeps them.',
+            ]);
+        }
 
         // Per-request theme chain walking: always wrap the FilesystemLoader so
         // late-bound resolver changes are observed by the active Twig
@@ -243,11 +251,11 @@ final class ModuleTemplateCatalog
                 $this->resolveOptionalTracer(),
             ),
             // A page compiled with a function's old method calls it by name.
-            TwigCallablesKey::of($functions, $filters),
+            $unkept === [] ? TwigCallablesKey::of($functions, $filters) : bin2hex(random_bytes(8)),
         );
         $this->loader = $effectiveLoader;
 
-        $cacheDir = $this->getWritableCacheDir();
+        $cacheDir = $unkept === [] ? $this->getWritableCacheDir() : null;
 
         $twig = new TwigEnvironment($effectiveLoader, [
             'cache' => $cacheDir ?? false,

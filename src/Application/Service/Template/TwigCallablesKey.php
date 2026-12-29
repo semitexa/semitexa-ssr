@@ -11,16 +11,30 @@ namespace Semitexa\Ssr\Application\Service\Template;
  * Twig writes a call of a function into the compiled template as a call of the
  * method behind it, by name, with the arguments its options and parameters ask
  * for. Twig's own key says nothing of that before 3.32, and since then not what
- * a constant named as a default holds, nor what the code of an option answers.
- * After an upgrade that registered the name with another method, a page compiled
- * before went on calling the old one: a rule put into a wrapper was passed by, a
- * method that was gone was a 500, until cache:clear
- * (tk-compiled-template-outlives-its-function).
+ * a constant named as a default holds. After an upgrade that registered the name
+ * with another method, a page compiled before went on calling the old one: a rule
+ * put into a wrapper was passed by, a method that was gone was a 500, until
+ * cache:clear (tk-compiled-template-outlives-its-function).
  */
 final class TwigCallablesKey
 {
-    /** The options that are code Twig runs while it compiles a page: what they answer is in the page. */
-    private const RUN_WHILE_COMPILING = ['is_safe_callback', 'parser_callable'];
+    /** The options that are code Twig runs while it compiles a page. */
+    private const RUN_WHILE_COMPILING = ['is_safe_callback', 'parser_callable', 'node_class'];
+
+    /**
+     * The functions with such an option. What the code answers is in the page, and may hang on anything: no key says
+     * whether it would answer the same today, so a page compiled with it is not kept.
+     *
+     * @param array<string, array{callback: callable, options: array<string, mixed>}> $functions
+     * @return list<string>
+     */
+    public static function decidedWhileCompiling(array $functions): array
+    {
+        return array_keys(array_filter(
+            $functions,
+            static fn (array $function): bool => array_filter(array_intersect_key($function['options'], array_flip(self::RUN_WHILE_COMPILING))) !== [],
+        ));
+    }
 
     /**
      * @param array<string, array{callback: callable, options: array<string, mixed>}> $functions
@@ -33,7 +47,7 @@ final class TwigCallablesKey
         ksort($filters);
         $said = [];
         foreach ($functions as $name => $function) {
-            $said[] = ['function', $name, self::callable($function['callback']), self::options($function['options'])];
+            $said[] = ['function', $name, self::callable($function['callback']), self::value($function['options'])];
         }
         foreach ($filters as $name => $filter) {
             $said[] = ['filter', $name, self::callable($filter)];
@@ -63,41 +77,17 @@ final class TwigCallablesKey
     /** @return array{string, mixed} the parameter as it is declared, and the value Twig writes for one a template leaves out */
     private static function parameter(\ReflectionParameter $parameter): array
     {
+        $declared = (string) $parameter;
+        // An object is made anew at each call, and no page can hold it. Asked for here, its constructor would run.
+        $isMade = preg_match("/(?<!\\$)\\bnew /", (string) preg_replace("/'(?:[^'\\\\]|\\\\.)*'/s", '', $declared)) === 1;
         try {
-            $default = $parameter->isDefaultValueAvailable() ? self::value($parameter->getDefaultValue()) : null;
+            $default = $parameter->isDefaultValueAvailable() && !$isMade ? self::value($parameter->getDefaultValue()) : null;
         } catch (\Throwable) {
             // It names a constant nobody defined: the call fails, and says so, where a template makes it.
             $default = null;
         }
 
-        return [(string) $parameter, $default];
-    }
-
-    /**
-     * @param array<string, mixed> $options
-     * @return array<string, list<mixed>>
-     */
-    private static function options(array $options): array
-    {
-        $said = [];
-        foreach ($options as $name => $option) {
-            if (in_array($name, self::RUN_WHILE_COMPILING, true) && is_callable($option)) {
-                $function = new \ReflectionFunction(\Closure::fromCallable($option));
-                $said[$name] = [self::callable($option), self::codeIn($function->getFileName()), self::value($function->getClosureUsedVariables())];
-            } elseif ($name === 'node_class' && is_string($option) && class_exists($option)) {
-                $said[$name] = [$option, self::codeIn((new \ReflectionClass($option))->getFileName())];
-            } else {
-                $said[$name] = [self::value($option)];
-            }
-        }
-
-        return $said;
-    }
-
-    /** The whole file: what the code in it answers may hang on any line of it. */
-    private static function codeIn(string|false $file): string
-    {
-        return $file !== false && is_file($file) ? (string) hash_file('xxh128', $file) : '';
+        return [$declared, $default];
     }
 
     private static function value(mixed $value): mixed
@@ -105,7 +95,6 @@ final class TwigCallablesKey
         return match (true) {
             is_array($value) => array_map(self::value(...), $value),
             $value instanceof \Closure => self::callable($value),
-            $value instanceof \UnitEnum => $value::class . '::' . $value->name,
             is_object($value) => self::nameOf($value::class),
             default => $value,
         };

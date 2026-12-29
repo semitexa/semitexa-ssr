@@ -85,7 +85,6 @@ final class ACompiledPageCallsTheFunctionOfNowTest extends TestCase
         yield 'one written in place' => [static fn (string $of): string => $of, []];
         yield 'an object to call it on' => [(new ShopNav())->ownPrice(...), []];
         yield 'an option' => [ShopNav::price(...), ['is_safe' => ['html']]];
-        yield 'an option that is a method' => [ShopNav::price(...), ['is_safe_callback' => ShopNav::everyScreen(...)]];
     }
 
     /** @param array<string, mixed> $options */
@@ -118,48 +117,43 @@ final class ACompiledPageCallsTheFunctionOfNowTest extends TestCase
         self::assertSame($euro, $key($named, before: 'const CURRENCY = "EUR";'));
         self::assertNotSame($euro, $key($named, before: 'const CURRENCY = "USD";'));
         self::assertNotSame($euro, $key($named), 'a constant nobody defined');
+
+        // An object is made at each call, not to be looked at: this one ends the process.
+        $made = 'final class Rates { public function __construct() { exit(1); } } ';
+        $with = $key('public static function price(string $of, $new = CURRENCY, Rates $by = new Rates()): string', before: $made . 'const CURRENCY = "EUR";');
+        self::assertNotSame($with, $key('public static function price(string $of, $new = CURRENCY, ?Rates $by = null): string', before: $made . 'const CURRENCY = "EUR";'));
+        self::assertNotSame($with, $key('public static function price(string $of, $new = CURRENCY, Rates $by = new Rates()): string', before: $made . 'const CURRENCY = "USD";'), 'a parameter named new is another thing');
+        $quoted = 'public static function price(string $of, array $as = ["a new one", CURRENCY]): string';
+        self::assertNotSame($key($quoted, before: 'const CURRENCY = "EUR";'), $key($quoted, before: 'const CURRENCY = "USD";'), 'and so is a word in a text');
+    }
+
+    /** Its answer is in the page, and hangs on whatever that code reads: here on what a captured object holds. */
+    #[Test]
+    public function a_page_compiled_with_code_that_decides_is_not_kept(): void
+    {
+        // verify:accept-test-change such code is no part of the key any more: no page compiled with it is kept
+        file_put_contents($this->root . '/src/modules/Shop/Application/View/templates/page.html.twig', '{{ shop_nav() }}');
+        $policy = new \ArrayObject(['html']);
+        $worker = fn (): string => $this->worker(static fn (): string => '<b>nav</b>', ShopNav::price(...), ['is_safe_callback' => static fn (): array => $policy->getArrayCopy()])[0];
+
+        self::assertSame('<b>nav</b>', $worker());
+        $policy->exchangeArray([]);
+        self::assertSame('&lt;b&gt;nav&lt;/b&gt;', $worker());
+        self::assertDirectoryDoesNotExist($this->root . '/var/cache/twig');
     }
 
     #[Test]
-    public function an_escaping_a_release_decides_another_way_reaches_a_page_compiled_before(): void
+    public function an_option_that_is_code_is_known_by_its_name(): void
     {
-        $page = $this->root . '/src/modules/Shop/Application/View/templates/page.html.twig';
-        file_put_contents($page, '{{ shop_nav() }}');
-        $release = function (string $safe): string {
-            file_put_contents($this->root . '/safe.php', '<?php return static fn (): array => ' . $safe . ';');
+        $nav = static fn (string $option, mixed $value): array => ['callback' => ShopNav::everyScreen(...), 'options' => [$option => $value, 'is_safe' => ['html']]];
 
-            return $this->worker(static fn (): string => '<b>nav</b>', ShopNav::price(...), ['is_safe_callback' => require $this->root . '/safe.php'])[0];
-        };
-
-        self::assertSame('<b>nav</b>', $release('["html"]'));
-        self::assertSame('&lt;b&gt;nav&lt;/b&gt;', $release('[]'));
-    }
-
-    #[Test]
-    public function what_twig_runs_while_it_compiles_counts_with_its_code_and_what_it_was_given(): void
-    {
-        $key = static fn (string $option, mixed $value): string => TwigCallablesKey::of(['nav' => ['callback' => ShopNav::everyScreen(...), 'options' => [$option => $value]]], []);
-        $safe = static fn (mixed $as): \Closure => static fn (): mixed => $as;
-
-        foreach (['is_safe_callback', 'parser_callable'] as $option) {
-            self::assertSame($key($option, $safe(['html'])), $key($option, $safe(['html'])));
-            self::assertNotSame($key($option, $safe(['html'])), $key($option, $safe([])));
-            self::assertNotSame($key($option, $safe(ShopSafety::Html)), $key($option, $safe(ShopSafety::Js)));
-            self::assertSame($key($option, ShopNav::everyScreen(...)), $key($option, [ShopNav::class, 'everyScreen']));
-        }
-
-        // The class that writes the call: of one name in two releases, so each in a process of its own.
-        $node = function (string $body): string {
-            file_put_contents($this->root . '/ShopNode.php', '<?php final class ShopNode { ' . $body . ' }');
-
-            return $this->keyInAProcess(
-                'require ' . var_export($this->root . '/ShopNode.php', true) . ';',
-                '["nav" => ["callback" => "strtoupper", "options" => ["node_class" => ShopNode::class]]], []',
-            );
-        };
-        $before = $node('public function compile(): void {}');
-        self::assertSame($before, $node('public function compile(): void {}'));
-        self::assertNotSame($before, $node('public function compile(): void { echo 1; }'));
+        self::assertSame(['a', 'c', 'e'], TwigCallablesKey::decidedWhileCompiling([
+            'a' => $nav('is_safe_callback', ShopNav::everyScreen(...)),
+            'b' => $nav('needs_context', true),
+            'c' => $nav('parser_callable', [ShopNav::class, 'everyScreen']),
+            'd' => $nav('is_safe_callback', null),
+            'e' => $nav('node_class', ShopNav::class),
+        ]));
     }
 
     #[Test]
@@ -288,12 +282,6 @@ final class ShopNav
     {
         return $of . ': 5';
     }
-}
-
-enum ShopSafety
-{
-    case Html;
-    case Js;
 }
 
 final class ShopNavOfAnotherModule

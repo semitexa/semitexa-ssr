@@ -84,8 +84,8 @@ final class ShellRegionExtractor
     /** Stylesheet attributes that change whether and how it applies. */
     private const LINK_ATTRIBUTES = ['media', 'integrity', 'crossorigin', 'referrerpolicy'];
 
-    /** Metas that describe THIS render and so have to follow a swap. */
-    private const PAGE_META = ['semitexa-ui-sse-session', 'semitexa-ui-transport-mode', PageLanguage::META];
+    /** Metas that describe THIS render and so have to follow a swap: its stream, its language, and what its scripts say in it. */
+    private const PAGE_META = ['semitexa-ui-sse-session', 'semitexa-ui-transport-mode', PageLanguage::META, 'semitexa-ui-words'];
 
     /**
      * Every region the document marks, keyed by name, in document order.

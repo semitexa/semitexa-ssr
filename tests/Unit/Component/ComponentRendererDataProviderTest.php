@@ -6,6 +6,7 @@ namespace Semitexa\Ssr\Tests\Unit\Component;
 
 use PHPUnit\Framework\TestCase;
 use Semitexa\Core\Attribute\TransportType;
+use Semitexa\Core\Support\CoroutineLocal;
 use Semitexa\Ssr\Application\Service\Component\ComponentCatalog;
 use Semitexa\Ssr\Application\Service\Component\ComponentRegistry;
 use Semitexa\Ssr\Application\Service\Component\ComponentRenderer;
@@ -37,9 +38,14 @@ final class ComponentRendererDataProviderTest extends TestCase
 {
     use SetsAsideStatics;
 
+    private mixed $requestBefore = null;
+
     protected function setUp(): void
     {
+        // The request is the coroutine's, not the renderer's.
+        $this->requestBefore = CoroutineLocal::get('__ssr_current_request');
         $this->setAsideStatics([[ComponentRegistry::class, 'catalog'], [ComponentRenderer::class, 'renderer'], [ModuleTemplateRegistry::class, 'catalog']]);
+        ComponentRenderer::setCurrentRequest(null); // makes a renderer where there is none
         CrdptCapturingProvider::$calls = [];
         CrdptCapturingProvider::$returnData = [];
         $this->resetRegistries();
@@ -49,8 +55,8 @@ final class ComponentRendererDataProviderTest extends TestCase
 
     protected function tearDown(): void
     {
-        ComponentRenderer::setCurrentRequest(null); // it is the coroutine's, not the renderer's
         $this->putBackStatics();
+        CoroutineLocal::set('__ssr_current_request', $this->requestBefore);
     }
 
     private function resetRegistries(): void

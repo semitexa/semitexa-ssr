@@ -16,6 +16,7 @@ use Semitexa\Ssr\Attribute\AsComponent;
 use Semitexa\Ssr\Attribute\AsComponentMetadataProvider;
 use Semitexa\Ssr\Domain\Contract\ComponentMetadataProviderInterface;
 use Semitexa\Ssr\Domain\Exception\InvalidComponentConfigurationException;
+use Semitexa\Ssr\Tests\Support\SetsAsideStatics;
 
 #[AsComponent(name: 'crmp_test_component')]
 final class CrmpTestComponent {}
@@ -105,20 +106,17 @@ final class CrmpFakeContainer implements ContainerInterface
 
 final class ComponentRegistryMetadataProviderTest extends TestCase
 {
+    use SetsAsideStatics;
+
     protected function setUp(): void
     {
-        $this->resetRegistry();
+        $this->setAsideStatics([[ComponentRegistry::class, 'catalog']]);
+        ComponentRegistry::setCatalog(new ComponentCatalog());
     }
 
     protected function tearDown(): void
     {
-        $this->resetRegistry();
-        ComponentRegistry::setMetadataProviderRegistry(null);
-    }
-
-    private function resetRegistry(): void
-    {
-        ComponentRegistry::setCatalog(new ComponentCatalog());
+        $this->putBackStatics();
     }
 
     /**

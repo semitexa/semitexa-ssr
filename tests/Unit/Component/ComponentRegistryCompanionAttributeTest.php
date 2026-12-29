@@ -15,6 +15,7 @@ use Semitexa\Ssr\Attribute\WithTransport;
 use Semitexa\Ssr\Domain\Model\DataProviderContext;
 use Semitexa\Ssr\Domain\Contract\DataProviderInterface;
 use Semitexa\Ssr\Domain\Exception\InvalidComponentConfigurationException;
+use Semitexa\Ssr\Tests\Support\SetsAsideStatics;
 
 #[AsComponent(name: 'cratest_plain')]
 final class CraTestPlainComponent
@@ -59,19 +60,17 @@ final class CraTestNonProviderClass
 
 final class ComponentRegistryCompanionAttributeTest extends TestCase
 {
+    use SetsAsideStatics;
+
     protected function setUp(): void
     {
-        $this->resetRegistry();
+        $this->setAsideStatics([[ComponentRegistry::class, 'catalog']]);
+        ComponentRegistry::setCatalog(new ComponentCatalog());
     }
 
     protected function tearDown(): void
     {
-        $this->resetRegistry();
-    }
-
-    private function resetRegistry(): void
-    {
-        ComponentRegistry::setCatalog(new ComponentCatalog());
+        $this->putBackStatics();
     }
 
     private function bootRegistryWith(array $componentClasses): void

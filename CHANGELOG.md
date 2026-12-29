@@ -5,6 +5,12 @@ Changes to `semitexa/ssr` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
+## Unreleased
+
+### Changed
+- A class with `#[AsTwigExtension]` gets what it asks for with `#[InjectAsReadonly]`; it needs no `#[AsService]` for that any more. Without
+  it the property stayed unset and the page that called the function failed. What cannot be given is an error in the log at boot.
+
 ## 2026.12.29.1016 — 2026-12-29
 
 ### Fixed

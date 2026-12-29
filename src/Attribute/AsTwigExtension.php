@@ -34,21 +34,19 @@ use Semitexa\Core\Attribute\Capability;
         {{ money(order.total) }}
 
         // registerFilters() and TwigExtensionRegistry::registerFilter() work the same way.
-        // Injection needs #[AsService] as well, or the class is built with new and the first call
-        // fails inside a template with an uninitialised property.
+        // What it needs it asks for with #[InjectAsReadonly]. #[Config] and #[InjectAsMutable]
+        // are filled in a service only: add #[AsService] for them.
         USAGE,
 )]
 /**
  * Marks a class whose `registerFunctions()` / `registerFilters()` the catalog
  * calls once at boot.
  *
- * An extension that needs a COLLABORATOR must also carry `#[AsService]` and
- * take it through an `#[InjectAs*]` property. Discovery finds the class by this
- * attribute but the catalog builds it through the container, and the container
- * only knows classes it was told about — without `#[AsService]` the extension
- * is built with `new`, injection never runs, and the first call to its function
- * fails inside a template with an uninitialised-property error that names Twig
- * rather than the wiring.
+ * An extension that needs a COLLABORATOR takes it through an
+ * `#[InjectAsReadonly]` property. One that nobody can give is an error in the
+ * log at boot, and the extension's functions are not there. `#[Config]` and
+ * `#[InjectAsMutable]` are filled in a service only: such an extension carries
+ * `#[AsService]` too.
  *
  * Most extensions need nothing and are right to declare nothing: the functions
  * they expose reach request state through a per-coroutine store rather than a

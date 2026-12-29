@@ -66,7 +66,7 @@ final class TwigExtensionRegistry
     }
 
     /**
-     * @return array<string, array{callback: callable, options: array}>
+     * @return array<string, array{callback: callable, options: array<string, mixed>}>
      */
     public static function getFunctions(): array
     {

@@ -7,7 +7,6 @@ namespace Semitexa\Ssr\Tests\Unit\Seo;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Core\Http\CspNonce;
-use Semitexa\Core\Support\CoroutineLocal;
 use Semitexa\Ssr\Application\Service\Seo\SiteHead\SiteHeadRenderer;
 use Semitexa\Ssr\Application\Service\Seo\SiteHead\SiteHeadStore;
 use Semitexa\Ssr\Domain\Model\SiteHead;
@@ -31,7 +30,6 @@ final class SiteHeadTest extends TestCase
     {
         CspNonce::reset();
         SiteHeadStore::reset();
-        CoroutineLocal::resetCliStore();
     }
 
     private static function head(): SiteHead

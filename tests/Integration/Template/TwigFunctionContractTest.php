@@ -10,6 +10,7 @@ use Semitexa\Core\Discovery\ClassDiscovery;
 use Semitexa\Core\ModuleRegistry;
 use Semitexa\Ssr\Application\Service\Extension\TwigExtensionRegistry;
 use Semitexa\Ssr\Application\Service\Template\ModuleTemplateCatalog;
+use Semitexa\Ssr\Tests\Support\SetsAsideStatics;
 
 /**
  * The template contract: every Twig function a `.twig` file may call.
@@ -33,6 +34,8 @@ use Semitexa\Ssr\Application\Service\Template\ModuleTemplateCatalog;
  */
 final class TwigFunctionContractTest extends TestCase
 {
+    use SetsAsideStatics;
+
     // verify:accept-test-change ssr#220 scope cut after five review rounds: the cross-node HTML scanner, the value capture (semitexa_safe_url_join) and the compile-time refusals were removed; the narrower contract keeps its own cases.
     /**
      * @return list<array{string}>
@@ -318,6 +321,16 @@ final class TwigFunctionContractTest extends TestCase
         }
 
         return $names;
+    }
+
+    protected function setUp(): void
+    {
+        $this->setAsideStatics([[TwigExtensionRegistry::class, 'catalog']]);
+    }
+
+    protected function tearDown(): void
+    {
+        $this->putBackStatics();
     }
 
     /** A callable written in a project module (Semitexa\Modules\…) rather than a framework package. */

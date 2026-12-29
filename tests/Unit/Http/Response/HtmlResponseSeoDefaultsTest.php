@@ -12,20 +12,28 @@ use Semitexa\Ssr\Application\Service\Http\Response\HtmlResponse;
 use Semitexa\Ssr\Application\Service\Seo\SeoMeta;
 use Semitexa\Ssr\Application\Service\Extension\TwigExtensionRegistry;
 use Semitexa\Ssr\Application\Service\Template\ModuleTemplateRegistry;
+use Semitexa\Ssr\Tests\Support\SetsAsideStatics;
 
 final class HtmlResponseSeoDefaultsTest extends TestCase
 {
+    use SetsAsideStatics;
+
+    protected function setUp(): void
+    {
+        $this->setAsideStatics([[ModuleTemplateRegistry::class, 'catalog'], [TwigExtensionRegistry::class, 'catalog']]);
+        ModuleTemplateRegistry::setModuleRegistry(new ModuleRegistry());
+        TwigExtensionRegistry::setClassDiscovery(new ClassDiscovery());
+    }
+
     protected function tearDown(): void
     {
         SeoMeta::reset();
+        $this->putBackStatics();
     }
 
     #[Test]
     public function render_string_derives_seo_from_context_when_handler_does_not_set_it_explicitly(): void
     {
-        ModuleTemplateRegistry::setModuleRegistry(new ModuleRegistry());
-        TwigExtensionRegistry::setClassDiscovery(new ClassDiscovery());
-
         $response = new class extends HtmlResponse {
         };
 
@@ -47,9 +55,6 @@ final class HtmlResponseSeoDefaultsTest extends TestCase
     #[Test]
     public function twig_environment_exposes_inject_scripts_function(): void
     {
-        ModuleTemplateRegistry::setModuleRegistry(new ModuleRegistry());
-        TwigExtensionRegistry::setClassDiscovery(new ClassDiscovery());
-
         $twig = ModuleTemplateRegistry::getTwig();
 
         self::assertNotFalse($twig->getFunction('inject_scripts'));

@@ -10,15 +10,23 @@ use Semitexa\Core\ModuleRegistry;
 use Semitexa\Ssr\Application\Service\Extension\TwigExtensionRegistry;
 use Semitexa\Ssr\Application\Service\Template\ModuleTemplateRegistry;
 use Semitexa\Ssr\Application\Service\Twig\DeferredTemplateCompatibilityValidator;
+use Semitexa\Ssr\Tests\Support\SetsAsideStatics;
 use Twig\Source;
 
 final class DeferredTemplateCompatibilityValidatorTest extends TestCase
 {
+    use SetsAsideStatics;
+
     protected function setUp(): void
     {
-        ModuleTemplateRegistry::reset();
+        $this->setAsideStatics([[ModuleTemplateRegistry::class, 'catalog'], [TwigExtensionRegistry::class, 'catalog']]);
         ModuleTemplateRegistry::setModuleRegistry(new ModuleRegistry());
         TwigExtensionRegistry::setClassDiscovery(new ClassDiscovery());
+    }
+
+    protected function tearDown(): void
+    {
+        $this->putBackStatics();
     }
 
     public function testValidateSourceAllowsSupportedDeferredSubset(): void

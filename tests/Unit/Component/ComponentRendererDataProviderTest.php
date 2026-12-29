@@ -49,6 +49,7 @@ final class ComponentRendererDataProviderTest extends TestCase
 
     protected function tearDown(): void
     {
+        ComponentRenderer::setCurrentRequest(null); // it is the coroutine's, not the renderer's
         $this->putBackStatics();
     }
 

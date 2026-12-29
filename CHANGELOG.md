@@ -10,6 +10,7 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 ### Fixed
 - A live table whose page, search or sort was lost on the way to the browser's stream answered no later one either, until the page was loaded again. It is lost when the shared table for updates is full (without Redis), when too many updates wait for one page, or when the worker process that held it ends. The next press is sent: at once when the table was full, else after five seconds.
 - The result of a `Queued` handler, and of an `Async` one, reached its page with an empty `html`: only a template named after the resource's handle was looked for, and the queue worker had no templates at all. It is drawn from the template its `#[AsResource]` declares, or else from the layout of its handle, as in a request. One that cannot be drawn is named in the log (`delivered_result_not_drawn`) with its template and the reason.
+- The result of a `Queued` handler is drawn in the language of the page that queued it. A page in Ukrainian got it in the site's first language, with links to the pages of that language, and every click in it was then answered in that language too. Only the drawing: the job itself still runs in the site's language.
 
 ## 2026.12.26.0253 — 2026-12-26
 

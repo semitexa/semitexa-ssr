@@ -5,7 +5,7 @@ Changes to `semitexa/ssr` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
-## Unreleased
+## 2026.12.29.1016 — 2026-12-29
 
 ### Fixed
 - A live table whose page, search or sort was lost on the way to the browser's stream answered no later one either, until the page was loaded again. It is lost when the shared table for updates is full (without Redis), when too many updates wait for one page, or when the worker process that held it ends. The next press is sent: at once when the table was full, else after five seconds.

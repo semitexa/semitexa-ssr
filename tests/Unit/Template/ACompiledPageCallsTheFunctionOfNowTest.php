@@ -102,19 +102,89 @@ final class ACompiledPageCallsTheFunctionOfNowTest extends TestCase
     #[Test]
     public function a_method_a_release_calls_another_way_changes_the_key(): void
     {
-        $key = static function (string $method, string $on = 'ShopPrices::class'): string {
-            $code = 'require ' . var_export((string) (new \ReflectionClass(TwigCallablesKey::class))->getFileName(), true) . ';'
-                . 'final class ShopPrices { ' . $method . ' { return ""; } }'
-                . 'echo ' . TwigCallablesKey::class . '::of([], ["shop_price" => [' . $on . ', "price"]]);';
-
-            return (string) shell_exec(escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg($code) . ' 2>&1');
-        };
+        $key = fn (string $method, string $on = 'ShopPrices::class', string $before = ''): string => $this->keyInAProcess(
+            $before . 'final class ShopPrices { ' . $method . ' { return ""; } }',
+            '[], ["shop_price" => [' . $on . ', "price"]]',
+        );
         $before = $key('public static function price(string $of): string');
 
-        self::assertMatchesRegularExpression('/^[0-9a-f]{32}$/', $before);
         self::assertSame($before, $key('/** Said better. */ public static function price(string $of): string'));
         self::assertNotSame($before, $key('public function price(string $of): string', 'new ShopPrices()'));
         self::assertNotSame($before, $key('public static function price(string $of, string $currency = "EUR"): string'));
+
+        // Twig writes the value of a default a template leaves out, so the name of a constant does not say enough.
+        $named = 'public static function price(string $of, string $currency = CURRENCY, string $after = ""): string';
+        $euro = $key($named, before: 'const CURRENCY = "EUR";');
+        self::assertSame($euro, $key($named, before: 'const CURRENCY = "EUR";'));
+        self::assertNotSame($euro, $key($named, before: 'const CURRENCY = "USD";'));
+        self::assertNotSame($euro, $key($named), 'a constant nobody defined');
+    }
+
+    #[Test]
+    public function an_escaping_a_release_decides_another_way_reaches_a_page_compiled_before(): void
+    {
+        $page = $this->root . '/src/modules/Shop/Application/View/templates/page.html.twig';
+        file_put_contents($page, '{{ shop_nav() }}');
+        $release = function (string $safe): string {
+            file_put_contents($this->root . '/safe.php', '<?php return static fn (): array => ' . $safe . ';');
+
+            return $this->worker(static fn (): string => '<b>nav</b>', ShopNav::price(...), ['is_safe_callback' => require $this->root . '/safe.php'])[0];
+        };
+
+        self::assertSame('<b>nav</b>', $release('["html"]'));
+        self::assertSame('&lt;b&gt;nav&lt;/b&gt;', $release('[]'));
+    }
+
+    #[Test]
+    public function what_twig_runs_while_it_compiles_counts_with_its_code_and_what_it_was_given(): void
+    {
+        $key = static fn (string $option, mixed $value): string => TwigCallablesKey::of(['nav' => ['callback' => ShopNav::everyScreen(...), 'options' => [$option => $value]]], []);
+        $safe = static fn (mixed $as): \Closure => static fn (): mixed => $as;
+
+        foreach (['is_safe_callback', 'parser_callable'] as $option) {
+            self::assertSame($key($option, $safe(['html'])), $key($option, $safe(['html'])));
+            self::assertNotSame($key($option, $safe(['html'])), $key($option, $safe([])));
+            self::assertNotSame($key($option, $safe(ShopSafety::Html)), $key($option, $safe(ShopSafety::Js)));
+            self::assertSame($key($option, ShopNav::everyScreen(...)), $key($option, [ShopNav::class, 'everyScreen']));
+        }
+
+        // The class that writes the call: of one name in two releases, so each in a process of its own.
+        $node = function (string $body): string {
+            file_put_contents($this->root . '/ShopNode.php', '<?php final class ShopNode { ' . $body . ' }');
+
+            return $this->keyInAProcess(
+                'require ' . var_export($this->root . '/ShopNode.php', true) . ';',
+                '["nav" => ["callback" => "strtoupper", "options" => ["node_class" => ShopNode::class]]], []',
+            );
+        };
+        $before = $node('public function compile(): void {}');
+        self::assertSame($before, $node('public function compile(): void {}'));
+        self::assertNotSame($before, $node('public function compile(): void { echo 1; }'));
+    }
+
+    #[Test]
+    public function a_class_written_in_place_gives_every_worker_the_same_key(): void
+    {
+        // PHP numbers such classes as a process loads them: two of one process are the case of one in two processes.
+        $one = new class {
+            public function __invoke(string $of): string
+            {
+                return $of;
+            }
+        };
+        $other = new class {
+            public function __invoke(string $of): string
+            {
+                return $of;
+            }
+        };
+        self::assertNotSame($one::class, $other::class);
+
+        self::assertSame(TwigCallablesKey::of([], ['a' => $one]), TwigCallablesKey::of([], ['a' => $other]));
+        self::assertSame(
+            TwigCallablesKey::of(['a' => ['callback' => $one, 'options' => ['of' => $one]]], []),
+            TwigCallablesKey::of(['a' => ['callback' => $other, 'options' => ['of' => $other]]], []),
+        );
     }
 
     #[Test]
@@ -142,9 +212,10 @@ final class ACompiledPageCallsTheFunctionOfNowTest extends TestCase
     /**
      * A worker started on what is registered now, over the compiled pages of those before it.
      *
+     * @param array<string, mixed> $navOptions
      * @return list<string> what the module's page says, and the one the theme overrides
      */
-    private function worker(callable $nav, callable $price): array
+    private function worker(callable $nav, callable $price, array $navOptions = []): array
     {
         $extensions = new TwigExtensionCatalog();
         $extensions->setClassDiscovery(new class extends ClassDiscovery {
@@ -157,7 +228,7 @@ final class ACompiledPageCallsTheFunctionOfNowTest extends TestCase
                 return [];
             }
         });
-        $extensions->registerFunction('shop_nav', $nav);
+        $extensions->registerFunction('shop_nav', $nav, $navOptions);
         $extensions->registerFilter('shop_price', $price);
         TwigExtensionRegistry::setCatalog($extensions);
 
@@ -167,6 +238,20 @@ final class ACompiledPageCallsTheFunctionOfNowTest extends TestCase
         $twig = $catalog->getTwig();
 
         return [$twig->render('@Shop/page.html.twig'), $twig->render('@Shop/themed.html.twig')];
+    }
+
+    /** The key of $of (the arguments, as code) in a process where $code ran first. */
+    private function keyInAProcess(string $code, string $of): string
+    {
+        $code = 'require ' . var_export((string) (new \ReflectionClass(TwigCallablesKey::class))->getFileName(), true) . ';'
+            . $code . 'echo ' . TwigCallablesKey::class . '::of(' . $of . ');';
+        exec(escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg($code) . ' 2>&1', $said, $exit);
+
+        // A process that died says something else each time, and would pass for another key.
+        self::assertSame(0, $exit, implode("\n", $said));
+        self::assertMatchesRegularExpression('/^[0-9a-f]{32}$/', implode("\n", $said));
+
+        return $said[0];
     }
 
     /** @return list<string> the compiled pages */
@@ -203,6 +288,12 @@ final class ShopNav
     {
         return $of . ': 5';
     }
+}
+
+enum ShopSafety
+{
+    case Html;
+    case Js;
 }
 
 final class ShopNavOfAnotherModule

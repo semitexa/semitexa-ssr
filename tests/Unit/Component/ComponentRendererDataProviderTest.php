@@ -44,8 +44,8 @@ final class ComponentRendererDataProviderTest extends TestCase
     {
         // The request is the coroutine's, not the renderer's.
         $this->requestBefore = CoroutineLocal::get('__ssr_current_request');
-        ComponentRenderer::setCurrentRequest(null);
         $this->setAsideStatics([[ComponentRegistry::class, 'catalog'], [ComponentRenderer::class, 'renderer'], [ModuleTemplateRegistry::class, 'catalog']]);
+        ComponentRenderer::setCurrentRequest(null); // makes a renderer where there is none
         CrdptCapturingProvider::$calls = [];
         CrdptCapturingProvider::$returnData = [];
         $this->resetRegistries();

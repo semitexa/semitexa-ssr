@@ -304,16 +304,16 @@ final class ShellRegionExtractorTest extends TestCase
     public function aPagesOwnMetasAreReadFromHeadAndFromARegion(): void
     {
         $head = '<head><meta name="semitexa-ui-sse-session" content="sse_a"><meta name="semitexa-ui-transport-mode" content="live">'
-            . '<meta name="semitexa-ui-locale" content="uk"></head><main data-shell-region="main">x</main>';
+            . '<meta name="semitexa-ui-locale" content="uk"><meta name="semitexa-ui-words" content="{&quot;reload&quot;:&quot;Перезавантажити&quot;}"></head><main data-shell-region="main">x</main>';
         $region = '<main data-shell-region="main"><meta content="drain" name="semitexa-ui-transport-mode">'
             . '<meta name="semitexa-ui-sse-session" content="sse_b"></main>';
 
         self::assertSame(
-            ['semitexa-ui-sse-session' => 'sse_a', 'semitexa-ui-transport-mode' => 'live', 'semitexa-ui-locale' => 'uk'],
+            ['semitexa-ui-sse-session' => 'sse_a', 'semitexa-ui-transport-mode' => 'live', 'semitexa-ui-locale' => 'uk', 'semitexa-ui-words' => '{"reload":"Перезавантажити"}'],
             $this->extractor->pageMeta($head),
         );
         self::assertSame(
-            ['semitexa-ui-sse-session' => 'sse_b', 'semitexa-ui-transport-mode' => 'drain', 'semitexa-ui-locale' => ''],
+            ['semitexa-ui-sse-session' => 'sse_b', 'semitexa-ui-transport-mode' => 'drain', 'semitexa-ui-locale' => '', 'semitexa-ui-words' => ''],
             $this->extractor->pageMeta($region),
         );
     }
@@ -324,7 +324,7 @@ final class ShellRegionExtractorTest extends TestCase
         // Every name present: this is how the client learns to remove what the
         // previous page left in <head>.
         self::assertSame(
-            ['semitexa-ui-sse-session' => '', 'semitexa-ui-transport-mode' => '', 'semitexa-ui-locale' => ''],
+            ['semitexa-ui-sse-session' => '', 'semitexa-ui-transport-mode' => '', 'semitexa-ui-locale' => '', 'semitexa-ui-words' => ''],
             $this->extractor->pageMeta('<head><meta name="description" content="x"></head><main data-shell-region="main">x</main>'),
         );
     }

@@ -1272,26 +1272,7 @@ final class SseServer implements FeedStreamSinkInterface
 
     public function renderResource(object $resource): string
     {
-        if (!method_exists($resource, 'getRenderHandle')) {
-            return '';
-        }
-
-        $handle = $resource->getRenderHandle();
-        if (!is_string($handle) || $handle === '' || $handle === '0') {
-            return '';
-        }
-
-        $context = method_exists($resource, 'getRenderContext') ? $resource->getRenderContext() : [];
-        $context = array_merge(is_array($context) ? $context : [], (array) $resource);
-
-        try {
-            return \Semitexa\Ssr\Application\Service\Template\ModuleTemplateRegistry::getTwig()->render(
-                $handle . '.html.twig',
-                $context
-            );
-        } catch (\Throwable $e) {
-            return '';
-        }
+        return DeliveredHtml::of($resource);
     }
 
     /**

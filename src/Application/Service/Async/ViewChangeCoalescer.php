@@ -5,9 +5,6 @@ declare(strict_types=1);
 namespace Semitexa\Ssr\Application\Service\Async;
 
 use Semitexa\Core\Support\Row;
-use Semitexa\Core\Attribute\WorkerState;
-use Semitexa\Core\Log\StaticLoggerBridge;
-use Swoole\Lock;
 use Swoole\Table;
 
 /**
@@ -67,29 +64,11 @@ final class ViewChangeCoalescer
     /** Shorter than {@see RerunCoalescer::PENDING_SECONDS}: a person waits for this one, and presses again. */
     public const PENDING_SECONDS = 5;
 
-    /**
-     * Makes submit() and consume() exclusive across workers. Neither liveness
-     * nor the latest view rests on it: submit() writes the params before its
-     * incr, so a stream is never left with a pending row and no control in
-     * flight (an incr-then-set order did that in 247 of 300 bursts at 4
-     * workers), and consume() marks before it reads, so what it reads is the
-     * last view written or that one has a control of its own.
-     */
-    private readonly ?Lock $lock;
-
-    private const LOCK_WAIT_SECONDS = 0.1;
-
-    #[WorkerState('Records that this process has warned about running unlocked; holds no request data.')]
-    private static bool $warnedUnlocked = false;
-
     public function __construct(
         private readonly Table $table,
-        ?Lock $lock = null,
         /** @var (\Closure(): int)|null the time, for a test */
         private readonly ?\Closure $clock = null,
-    ) {
-        $this->lock = $lock;
-    }
+    ) {}
 
     /**
      * Build a real, created {@see \Swoole\Table} for the view-change counters +
@@ -107,8 +86,7 @@ final class ViewChangeCoalescer
         $table->column('params', Table::TYPE_STRING, self::COLUMNS['params']);
         $table->create();
 
-        // Created with the table, before the fork, so every worker shares it.
-        return new self($table, new Lock(\defined('SWOOLE_MUTEX') ? SWOOLE_MUTEX : 2), $clock);
+        return new self($table, $clock);
     }
 
     /**
@@ -131,20 +109,18 @@ final class ViewChangeCoalescer
         // The params first, then the atomic gate. set() with only `params` keeps
         // an existing row's counter and creates a missing row at pending=0, so
         // a pending >= 1 row is only ever made by the incr that returns 1, whose
-        // caller enqueues the control that will consume it. Even unlocked (a
-        // lock timeout), a consume() between the two cannot leave a pending row
-        // with no control in flight.
+        // caller enqueues the control that will consume it. A consume() between
+        // the two cannot leave a pending row with no control in flight (the other
+        // order did, in 247 of 300 bursts of 4 workers): at worst this command
+        // asks for one re-run too many. So the class needs no lock.
         $params = self::encode($params);
         $now = $this->clock === null ? time() : ($this->clock)();
+        // No row, and one whose view was taken, read as a mark of long ago. Nor is there a row
+        // when the table is full, where set() and incr() warn: one re-run too many is better than none.
+        $old = $now - $this->number($key, 'since') >= self::PENDING_SECONDS;
+        @$this->table->set($key, ['params' => $params] + ($old ? ['since' => $now] : []));
 
-        return $this->exclusively(function () use ($key, $params, $now): bool {
-            // No row, and one whose view was taken, read as a mark of long ago. Nor is there a row
-            // when the table is full, where set() and incr() warn: one re-run too many is better than none.
-            $old = $now - $this->number($key, 'since') >= self::PENDING_SECONDS;
-            @$this->table->set($key, ['params' => $params] + ($old ? ['since' => $now] : []));
-
-            return (int) @$this->table->incr($key, 'pending', 1) === 1 || $old;
-        });
+        return (int) @$this->table->incr($key, 'pending', 1) === 1 || $old;
     }
 
     /**
@@ -154,7 +130,9 @@ final class ViewChangeCoalescer
     public function askAgain(string $streamingId): void
     {
         $key = $this->key($streamingId);
-        $this->exclusively(fn (): bool => $this->table->exist($key) && $this->table->set($key, ['since' => 0]));
+        if ($this->table->exist($key)) {
+            $this->table->set($key, ['since' => 0]);
+        }
     }
 
     /**
@@ -171,8 +149,7 @@ final class ViewChangeCoalescer
     /** The subscription is gone, and its row with it. */
     public function forget(string $streamingId): void
     {
-        $key = $this->key($streamingId);
-        $this->exclusively(fn (): bool => $this->table->del($key));
+        $this->table->del($this->key($streamingId));
     }
 
     /** 0 when there is no row. */
@@ -188,7 +165,7 @@ final class ViewChangeCoalescer
      * (re-arming the next burst). Called by the loop branch (R4) when it drains a
      * `{__ctrl:viewchange}` control. Returns null when nothing is pending (the
      * decisive cross-worker / torn-down edge — a safe no-op re-run is skipped),
-     * and when the row holds no params (a forget() raced an unlocked submit();
+     * and when the row holds no params (a forget() raced a submit();
      * the control carries that command's params inline).
      *
      * @return array<string, mixed>|null
@@ -196,22 +173,18 @@ final class ViewChangeCoalescer
     public function consume(string $streamingId): ?array
     {
         $key = $this->key($streamingId);
-        $row = $this->exclusively(function () use ($key): mixed {
-            if ($this->number($key, 'pending') === 0) {
-                return null;
-            }
-            // First the mark, then the view: unlocked, a submit() between the two is either read
-            // here or sends a control of its own. Taken regardless: a present-but-undecodable row
-            // is consumed too, so a later command can re-arm rather than coalesce into a dead mark.
-            $this->table->set($key, ['pending' => 0, 'since' => 0]);
-
-            return $this->table->get($key);
-        });
-
+        if ($this->number($key, 'pending') === 0) {
+            return null;
+        }
+        // First the mark, then the view: a submit() between the two is either read here or sends
+        // a control of its own. Taken regardless: a present-but-undecodable row is consumed too,
+        // so a later command can re-arm rather than coalesce into a dead mark.
+        $this->table->set($key, ['pending' => 0, 'since' => 0]);
+        $row = $this->table->get($key);
         if (!is_array($row)) {
             return null;
         }
-        // A row the gate made alone: run unlocked, a forget() took the params
+        // A row the gate made alone: a forget() took the params
         // between a submit()'s set and its incr. That submit's control carries
         // its params inline; null sends the caller to them.
         $params = Row::of($row)->string('params');
@@ -245,37 +218,6 @@ final class ViewChangeCoalescer
     public function count(): int
     {
         return count($this->table);
-    }
-
-    /**
-     * Run $section under the lock, waiting at most LOCK_WAIT_SECONDS. The
-     * section is a few table operations, so a longer wait means the holder
-     * died inside it (killed, out of memory) and the process-shared mutex
-     * will never be released: the section then runs unlocked, and this
-     * process says so once, instead of every worker blocking on every command
-     * until the server restarts. What holds without it: {@see $lock}.
-     *
-     * @template T
-     * @param \Closure(): T $section
-     * @return T
-     */
-    private function exclusively(\Closure $section): mixed
-    {
-        // @phpstan-ignore arguments.count (the stubs predate Swoole 6's lock(int $operation, float $timeout))
-        $held = $this->lock?->lock(LOCK_EX, self::LOCK_WAIT_SECONDS) === true;
-        if ($this->lock !== null && !$held && !self::$warnedUnlocked) {
-            self::$warnedUnlocked = true;
-            StaticLoggerBridge::warning('ssr', 'View-change coalescer lock not acquired in time; running unlocked (a worker may have died holding it)', [
-                'wait_seconds' => self::LOCK_WAIT_SECONDS,
-            ]);
-        }
-        try {
-            return $section();
-        } finally {
-            if ($held) {
-                $this->lock->unlock();
-            }
-        }
     }
 
     /**

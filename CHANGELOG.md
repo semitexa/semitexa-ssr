@@ -5,6 +5,11 @@ Changes to `semitexa/ssr` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
+## Unreleased
+
+### Changed
+- A change of a grid's page, search or sort takes no lock between the server's workers. The latest view was shown without it too, so the warning "View-change coalescer lock not acquired in time" and the wait of 0.1 second behind it are gone.
+
 ## 2026.12.30.0435 — 2026-12-30
 
 ### Changed

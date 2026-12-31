@@ -79,6 +79,7 @@ final class StaleSubscriptionReaperTest extends TestCase
         self::assertSame(1, $reaped);
         self::assertFalse($table->has('sse_orphan'), 'tier-1 orphan row evicted');
         self::assertFalse($coalescer->isPending('sse_orphan'), 'coupled coalescer pending mark cleared');
+        // verify:accept-test-change the sweep of rows without a subscription is taken back: with a full table such a row can be a live stream's
         self::assertSame(0, $views->count(), 'and the row of its view');
     }
 

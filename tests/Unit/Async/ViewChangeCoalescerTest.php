@@ -90,7 +90,7 @@ final class ViewChangeCoalescerTest extends TestCase
     {
         $coalescer = ViewChangeCoalescer::create(64);
         $table = (new \ReflectionProperty(ViewChangeCoalescer::class, 'table'))->getValue($coalescer);
-        // Unlocked, a forget() between a submit()'s set and incr leaves this.
+        // A forget() between a submit()'s set and incr leaves this.
         $table->incr('str_a', 'pending', 1);
 
         self::assertNull($coalescer->consume('str_a'), 'the control carries the params inline');
@@ -119,7 +119,7 @@ final class ViewChangeCoalescerTest extends TestCase
     }
 
     /**
-     * Unlocked, a submit() may fall between the two steps of a consume(). It sends no control: one is on its way still.
+     * A submit() may fall between the two steps of a consume(). It sends no control: one is on its way still.
      * verify:accept-test-change a_view_deleted_unread_is_put_back_…: consume() deletes no row now, this holds what it was for
      */
     #[Test]

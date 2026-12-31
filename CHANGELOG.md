@@ -5,7 +5,7 @@ Changes to `semitexa/ssr` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
-## Unreleased
+## 2026.12.31.2212 — 2026-12-31
 
 ### Changed
 - A frame for a page that another worker holds goes to Redis in one step instead of five (0.25 ms -> 0.08 ms each), and a worker that ends in the middle leaves no frame without its mark. The Redis user needs the right to run scripts (`EVAL`), as sessions, the cache and rate limits already did.

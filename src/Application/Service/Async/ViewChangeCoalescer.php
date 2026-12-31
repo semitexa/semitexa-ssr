@@ -152,25 +152,6 @@ final class ViewChangeCoalescer
         $this->table->del($this->key($streamingId));
     }
 
-    /**
-     * The rows no subscription has: its worker died before {@see forget()}, or another one wrote right after
-     * it. A stream that found the table of subscriptions full goes on without a row there, so a view that
-     * waits for its control is only taken when it is older than any open stream can be.
-     *
-     * @param int $oldest when the oldest stream still open may have begun
-     */
-    public function forgetWithout(SubscriptionTable $subscriptions, int $oldest): void
-    {
-        $gone = [];
-        foreach ($this->table as $key => $row) {
-            $waits = is_array($row) && Row::of($row)->int('since') >= $oldest;
-            if (is_scalar($key) && !$waits && !$subscriptions->has((string) $key)) {
-                $gone[] = (string) $key;
-            }
-        }
-        array_map($this->table->del(...), $gone);
-    }
-
     /** 0 when there is no row. */
     private function number(string $key, string $column): int
     {

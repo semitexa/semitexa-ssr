@@ -79,38 +79,8 @@ final class StaleSubscriptionReaperTest extends TestCase
         self::assertSame(1, $reaped);
         self::assertFalse($table->has('sse_orphan'), 'tier-1 orphan row evicted');
         self::assertFalse($coalescer->isPending('sse_orphan'), 'coupled coalescer pending mark cleared');
+        // verify:accept-test-change the sweep of rows without a subscription is taken back: with a full table such a row can be a live stream's
         self::assertSame(0, $views->count(), 'and the row of its view');
-    }
-
-    /** A view sent while its stream closes writes its row after the stream has taken it away. */
-    #[Test]
-    public function the_row_of_a_view_goes_when_no_subscription_has_it(): void
-    {
-        $table = SubscriptionTable::create(64);
-        $long = 'sse_' . str_repeat('a', 80);
-        $clock = time() - 700;
-        $views = ViewChangeCoalescer::create(64, static function () use (&$clock): int { return $clock; });
-        foreach (['sse_open', $long] as $open) {
-            $table->insert($this->record($open, 'sess_live', 'tenant', ['leads']));
-            $views->submit($open, ['page' => 2]);
-        }
-        $views->submit('sse_closed', ['page' => 2]);
-        $views->submit('sse_taken', ['page' => 2]);
-        $views->consume('sse_taken');
-        // With the table of subscriptions full a stream is served without a row in it.
-        $clock = time() - 600;
-        $views->submit('sse_without_a_row', ['page' => 3]);
-        self::assertSame(5, $views->count());
-
-        $sweep = static fn (): int => ReapStaleSubscriptionsListener::sweep($table, RerunCoalescer::create(64), 660, time(), $views);
-        self::assertSame(0, $sweep());
-        self::assertSame(3, $views->count());
-        self::assertSame(['page' => 3], $views->consume('sse_without_a_row'), 'its view waits for the control');
-
-        self::assertSame(0, $sweep());
-        self::assertSame(2, $views->count(), 'read, it goes too');
-        self::assertTrue($views->isPending('sse_open'));
-        self::assertTrue($views->isPending($long));
     }
 
     // -----------------------------------------------------------------------

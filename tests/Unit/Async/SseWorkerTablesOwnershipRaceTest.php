@@ -7,6 +7,7 @@ namespace Semitexa\Ssr\Tests\Unit\Async;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Ssr\Application\Service\Async\SseWorkerTables;
+use Semitexa\Ssr\Tests\Support\ForksProcesses;
 use Swoole\Atomic;
 use Swoole\Lock;
 use Swoole\Table;
@@ -21,6 +22,8 @@ use Swoole\Table;
  */
 final class SseWorkerTablesOwnershipRaceTest extends TestCase
 {
+    use ForksProcesses;
+
     private const RUNS = 300;
 
     #[Test]
@@ -50,6 +53,7 @@ final class SseWorkerTablesOwnershipRaceTest extends TestCase
             });
             usleep(200);
             $go->set(1);
+            // verify:accept-test-change fork() and wait() are in ForksProcesses now, with the same checks
             $this->wait($teardown);
             $this->wait($reconnect);
 
@@ -165,23 +169,5 @@ final class SseWorkerTablesOwnershipRaceTest extends TestCase
         $deliver->create();
 
         return [$sessions, $deliver];
-    }
-
-    private function fork(\Closure $body): int
-    {
-        $pid = pcntl_fork();
-        if ($pid === 0) {
-            $body();
-            exit(0);
-        }
-        self::assertGreaterThan(0, $pid, 'fork failed');
-
-        return $pid;
-    }
-
-    private function wait(int $pid): void
-    {
-        pcntl_waitpid($pid, $status);
-        self::assertTrue(pcntl_wifexited($status) && pcntl_wexitstatus($status) === 0, 'a process failed');
     }
 }

@@ -8,6 +8,7 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 ## Unreleased
 
 ### Changed
+- A frame for a page that another worker holds goes to Redis in one step instead of five (0.25 ms -> 0.08 ms each), and a worker that ends in the middle leaves no frame without its mark. The Redis user needs the right to run scripts (`EVAL`), as sessions, the cache and rate limits already did.
 - A change of a grid's page, search or sort takes no lock between the server's workers. The latest view was shown without it too, so the warning "View-change coalescer lock not acquired in time" and the wait of 0.1 second behind it are gone.
 
 ## 2026.12.30.0435 — 2026-12-30

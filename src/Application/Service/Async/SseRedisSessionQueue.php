@@ -75,6 +75,23 @@ final class SseRedisSessionQueue implements SseSessionQueueInterface
     /** Sessions remembered for the overflow throttle before the stale ones are dropped. */
     private const OVERFLOW_WARNED_MAX = 1024;
 
+    /**
+     * The frame, then its mark, then the wake: a sweep that takes the mark finds the frame, whenever
+     * it runs. A frame that could not be marked is an error, and the caller takes the fallback path (at
+     * worst it arrives twice); a wake that could not be sent is none, or a frame that is in the list
+     * would take that path too. One frame at a time: a long list is more than Lua's unpack() takes.
+     */
+    private const APPEND = <<<'LUA'
+        local depth = 0
+        for i = 7, #ARGV do depth = redis.call(ARGV[1], KEYS[1], ARGV[i]) end
+        if depth > tonumber(ARGV[2]) then redis.call('LTRIM', KEYS[1], -ARGV[2], -1) end
+        redis.call('EXPIRE', KEYS[1], ARGV[3])
+        redis.call('SADD', KEYS[2], ARGV[4])
+        redis.call('EXPIRE', KEYS[2], ARGV[5])
+        redis.pcall('PUBLISH', ARGV[6], ARGV[4])
+        return depth
+        LUA;
+
     /** @var array<string, int> session id => when its overflow was last logged, in this worker */
     private static array $overflowWarnedAt = [];
 
@@ -202,9 +219,10 @@ final class SseRedisSessionQueue implements SseSessionQueueInterface
 
     /**
      * Append frames, hold the list to the cap, renew its TTL, mark the session
-     * pending and wake it. Trimmed after the push, so a list at the cap keeps
-     * the newest frames, these among them. A pop between the push and the
-     * trim takes the oldest frame, which the trim would have dropped anyway.
+     * pending and wake it: one script, so a frame is there with its mark or not
+     * at all, and costs one round trip instead of five (245 -> 79 us measured).
+     * Trimmed after the push, so a list at the cap keeps the newest frames,
+     * these among them.
      *
      * $atHead puts the frame back where it was popped from: a frame the socket
      * refused is older than everything still queued, and pushed to the tail it
@@ -215,16 +233,23 @@ final class SseRedisSessionQueue implements SseSessionQueueInterface
      */
     private static function append(Client $redis, string $sessionId, array $encoded, bool $atHead = false): void
     {
-        $queueKey = self::key($sessionId);
-        $depth = $atHead ? $redis->lpush($queueKey, $encoded) : $redis->rpush($queueKey, $encoded);
         $cap = SseSessionRegistry::queueCap();
-        if ($depth > $cap) {
-            $redis->ltrim($queueKey, -$cap, -1);
+        $depth = $redis->eval(
+            self::APPEND,
+            2,
+            self::key($sessionId),
+            self::pendingKey(intdiv(time(), self::PENDING_BUCKET_SECONDS)),
+            $atHead ? 'LPUSH' : 'RPUSH',
+            (string) $cap,
+            (string) self::TTL_SECONDS,
+            trim($sessionId),
+            (string) (2 * self::PENDING_BUCKET_SECONDS),
+            self::WAKE_CHANNEL,
+            ...$encoded,
+        );
+        if (is_int($depth) && $depth > $cap) {
             self::reportOverflow($sessionId, $depth, $cap);
         }
-        $redis->expire($queueKey, self::TTL_SECONDS);
-        self::markPending($redis, $sessionId);
-        self::wake($redis, $sessionId);
     }
 
     /**
@@ -260,13 +285,8 @@ final class SseRedisSessionQueue implements SseSessionQueueInterface
     }
 
     /**
-     * Publish the wake that follows a push, on the connection that made it.
-     *
-     * Never throws. The frame is already in the list when this runs, so a
-     * failure here must not read as a failed push: {@see self::tryPush()} would
-     * report false, the caller would queue the same frame on the fallback path
-     * as well, and the client would get it twice. A lost wake costs one
-     * sweep interval ({@see SsePendingSweep}) and nothing else.
+     * Never throws, as the PUBLISH of {@see self::APPEND} does not: a lost
+     * wake costs one sweep interval ({@see SsePendingSweep}) and nothing else.
      */
     private static function wake(Client $redis, string $sessionId): void
     {
@@ -283,14 +303,8 @@ final class SseRedisSessionQueue implements SseSessionQueueInterface
     }
 
     /**
-     * Add the session to the pending set — after the frame is in the list and
-     * before the wake, in that order: a sweep that takes the mark then finds
-     * the frame, whenever it runs.
-     *
-     * Throws, unlike {@see self::wake()}. An unmarked frame whose wake is also
-     * lost would have nothing left to find it, so a push that could not mark
-     * reports failure and {@see self::tryPush()}'s caller takes the fallback
-     * path: at worst the frame arrives twice, never not at all.
+     * Add the session to the pending set, before the wake. Throws, unlike
+     * {@see self::wake()}: unmarked, and its wake lost, nothing would find it.
      */
     private static function markPending(Client $redis, string $sessionId): void
     {

@@ -114,7 +114,7 @@ final class SseRedisSessionQueueTest extends TestCase
         $commands = [];
 
         self::assertFalse($this->queue()->push('sess-1', [['type' => 'ui.patch']]));
-        self::assertFalse(self::recordingQueue($commands, failCommand: 'RPUSH')->push('sess-1', [['type' => 'ui.patch']]));
+        self::assertFalse(self::recordingQueue($commands, failCommand: 'EVAL')->push('sess-1', [['type' => 'ui.patch']]));
         self::assertTrue(self::recordingQueue($commands)->push('sess-1', [['type' => 'ui.patch']]));
         self::assertTrue($this->queue()->push('sess-1', []), 'there was nothing to take');
     }
@@ -126,7 +126,7 @@ final class SseRedisSessionQueueTest extends TestCase
         $commands = [];
 
         self::assertFalse($this->queue()->pushRaw('sess-1', '{"type":"ui.patch"}'));
-        self::assertFalse(self::recordingQueue($commands, failCommand: 'LPUSH')->pushRaw('sess-1', '{"type":"ui.patch"}'));
+        self::assertFalse(self::recordingQueue($commands, failCommand: 'EVAL')->pushRaw('sess-1', '{"type":"ui.patch"}'));
         self::assertTrue(self::recordingQueue($commands)->pushRaw('sess-1', '{"type":"ui.patch"}'));
     }
 
@@ -152,22 +152,21 @@ final class SseRedisSessionQueueTest extends TestCase
      * the frame is in.
      */
     #[Test]
-    public function every_push_marks_the_session_pending_and_then_publishes_its_wake(): void
+    public function every_push_is_one_script_with_the_frame_the_mark_and_the_wake(): void
     {
-        // The order is the guarantee: the frame is in the list before the mark,
-        // so a sweep that takes the mark finds the frame; the wake comes last.
+        // verify:accept-test-change the order of the commands is the script's now; SseRedisSessionQueueCapTest reads what it leaves in a real Redis
         $commands = [];
         self::assertTrue(self::recordingQueue($commands)->tryPush(' sess-1 ', ['type' => 'ui.patch']));
-        self::assertSame(['RPUSH', 'EXPIRE', 'SADD sess-1', 'EXPIRE', 'PUBLISH semitexa_sse_wake sess-1'], $commands);
+        self::assertSame(['EVAL RPUSH sess-1 {"type":"ui.patch"}'], $commands);
 
         $commands = [];
         self::recordingQueue($commands)->push('sess-2', [['type' => 'ui.patch'], ['type' => 'done']]);
-        self::assertSame(['RPUSH', 'EXPIRE', 'SADD sess-2', 'EXPIRE', 'PUBLISH semitexa_sse_wake sess-2'], $commands);
+        self::assertSame(['EVAL RPUSH sess-2 {"type":"ui.patch"} {"type":"done"}'], $commands);
 
         $commands = [];
         self::recordingQueue($commands)->pushRaw('sess-3', '{"type":"ui.patch"}');
-        // A refused frame goes back to the head (LPUSH); the expire, pending mark and wake are the same.
-        self::assertSame(['LPUSH', 'EXPIRE', 'SADD sess-3', 'EXPIRE', 'PUBLISH semitexa_sse_wake sess-3'], $commands);
+        // A refused frame goes back to the head (LPUSH); the rest is the same.
+        self::assertSame(['EVAL LPUSH sess-3 {"type":"ui.patch"}'], $commands);
     }
 
     #[Test]
@@ -197,23 +196,12 @@ final class SseRedisSessionQueueTest extends TestCase
     }
 
     #[Test]
-    public function a_failed_wake_does_not_report_the_push_as_failed(): void
+    public function a_push_that_failed_is_reported(): void
     {
-        // The frame is in the list. Reporting false would send the same frame
-        // down the fallback path too, and the client would get it twice.
+        // The caller is told, and takes the fallback path (twice beats never).
         $commands = [];
-        self::assertTrue(self::recordingQueue($commands, failPublish: true)->tryPush('sess-1', ['type' => 'ui.patch']));
-        self::assertSame(['RPUSH', 'EXPIRE', 'SADD sess-1', 'EXPIRE', 'PUBLISH semitexa_sse_wake sess-1'], $commands);
-    }
-
-    #[Test]
-    public function a_push_that_could_not_mark_the_session_reports_failure(): void
-    {
-        // Unmarked, a frame whose wake is also lost has nothing left to find it:
-        // the caller is told, and takes the fallback path (twice beats never).
-        $commands = [];
-        self::assertFalse(self::recordingQueue($commands, failCommand: 'SADD')->tryPush('sess-1', ['type' => 'ui.patch']));
-        self::assertSame(['RPUSH', 'EXPIRE', 'SADD sess-1'], $commands);
+        self::assertFalse(self::recordingQueue($commands, failCommand: 'EVAL')->tryPush('sess-1', ['type' => 'ui.patch']));
+        self::assertSame(['EVAL RPUSH sess-1 {"type":"ui.patch"}'], $commands);
     }
 
     #[Test]
@@ -275,6 +263,8 @@ final class SseRedisSessionQueueTest extends TestCase
                     'SADD' => 'SADD ' . implode(' ', (array) ($arguments[1] ?? [])),
                     'SMEMBERS' => 'SMEMBERS ' . $key,
                     'SREM' => 'SREM ' . $key . ' ' . implode(' ', (array) ($arguments[1] ?? [])),
+                    // How, whose and which frames: after the script and its two keys.
+                    'EVAL' => implode(' ', ['EVAL', $arguments[4], $arguments[7], ...array_slice($arguments, 10)]),
                     default => $name,
                 };
                 if ($name === $this->failCommand || ($name === 'PUBLISH' && $this->failPublish)) {

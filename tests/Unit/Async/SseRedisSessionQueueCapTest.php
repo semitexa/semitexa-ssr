@@ -18,6 +18,9 @@ use Semitexa\Ssr\Application\Service\Async\SseRedisSessionQueue;
  * worker-local queue. Every push renews its TTL, so a tab that closed while a
  * live grid kept broadcasting to it grew its list without a bound: 5000
  * pushes, 5000 frames.
+ *
+ * Against a real Redis: a frame, its mark and its wake are written by a script,
+ * and what a script does is Redis's to say.
  */
 final class SseRedisSessionQueueCapTest extends TestCase
 {
@@ -28,8 +31,24 @@ final class SseRedisSessionQueueCapTest extends TestCase
 
     private string|false $previousCap = false;
 
+    /** @var array{host: string, port: int, password?: string} */
+    private array $server;
+
+    private Client $redis;
+
+    private string $run;
+
+    /** @var list<string> */
+    private array $sessions = [];
+
     protected function setUp(): void
     {
+        $password = getenv('REDIS_PASSWORD');
+        $this->server = ['host' => getenv('REDIS_HOST') ?: '127.0.0.1', 'port' => (int) (getenv('REDIS_PORT') ?: 6379)]
+            + (in_array($password, [false, ''], true) ? [] : ['password' => $password]);
+        $this->redis = new Client($this->server);
+        $this->run = bin2hex(random_bytes(6));
+
         $this->previousCap = getenv('SSE_SESSION_QUEUE_MAX');
         putenv('SSE_SESSION_QUEUE_MAX=4');
         self::forgetWarnings();
@@ -73,94 +92,151 @@ final class SseRedisSessionQueueCapTest extends TestCase
 
     protected function tearDown(): void
     {
+        foreach ($this->sessions as $session) {
+            $this->redis->del([SseRedisSessionQueue::key($session)]);
+        }
+        $this->queue()->clearPending($this->sessions);
+        $this->redis->disconnect();
         (new \ReflectionProperty(StaticLoggerBridge::class, 'logger'))->setValue(null, $this->previousLogger);
         self::forgetWarnings();
         $this->previousCap === false ? putenv('SSE_SESSION_QUEUE_MAX') : putenv('SSE_SESSION_QUEUE_MAX=' . $this->previousCap);
     }
 
+    /** The order is the guarantee: a sweep that takes the mark finds the frame, and the wake comes last. */
+    #[Test]
+    public function the_frame_is_written_before_its_mark_and_the_mark_before_the_wake(): void
+    {
+        $session = $this->session('sess');
+        $socket = $this->monitor();
+
+        self::assertTrue($this->queue()->tryPush(' ' . $session . ' ', ['n' => 1]));
+
+        $commands = [];
+        do {
+            $line = (string) fgets($socket);
+            // 1767200000.123456 [0 lua] "RPUSH" "semitexa_sse_queue:…" "…"
+            if (str_contains($line, ' lua] ') && preg_match('/ "([A-Z]+)" "([^"]+)"/i', $line, $m) === 1) {
+                $commands[] = strtoupper($m[1]) . ' ' . preg_replace('/\d+$/', '', $m[2]);
+            }
+        } while ($line !== '' && !str_contains($line, '"' . $session . '"') || $commands === [] || !str_starts_with(end($commands), 'PUBLISH'));
+        fclose($socket);
+        $list = preg_replace('/\d+$/', '', SseRedisSessionQueue::key($session));
+        self::assertSame(
+            ['RPUSH ' . $list, 'EXPIRE ' . $list, 'SADD semitexa_sse_pending:', 'EXPIRE semitexa_sse_pending:', 'PUBLISH semitexa_sse_wake'],
+            $commands,
+        );
+        self::assertSame(['{"n":1}'], $this->waiting($session));
+        self::assertGreaterThan(7000, $this->redis->ttl(SseRedisSessionQueue::key($session)));
+        self::assertContains($session, $this->queue()->pendingSessions() ?? []);
+    }
+
+    /** The frame is in the list: reported as failed, it would go down the fallback path too, and reach the page twice. */
+    #[Test]
+    public function a_wake_redis_refuses_does_not_fail_the_push(): void
+    {
+        $session = $this->session('sess');
+        $user = 'semitexa-test-' . $this->run;
+        $this->redis->executeRaw(['ACL', 'SETUSER', $user, 'on', '>' . $this->run, '~*', '&*', '+@all', '-publish']);
+        try {
+            $as = ['username' => $user, 'password' => $this->run] + $this->server;
+            $error = false;
+            (new Client($as))->executeRaw(['PUBLISH', 'x', 'y'], $error);
+            self::assertTrue($error, 'this user may not publish');
+
+            self::assertTrue($this->queue(new Client($as))->tryPush($session, ['n' => 1]));
+        } finally {
+            $this->redis->executeRaw(['ACL', 'DELUSER', $user]);
+        }
+        self::assertSame(['{"n":1}'], $this->waiting($session));
+        self::assertContains($session, $this->queue()->pendingSessions() ?? []);
+    }
+
     #[Test]
     public function a_list_past_the_cap_keeps_the_newest_frames(): void
     {
-        $lists = [];
+        $session = $this->session('sess-1');
         for ($i = 0; $i < 10; $i++) {
-            self::assertTrue(self::queueOver($lists)->tryPush('sess-1', ['n' => $i]));
+            self::assertTrue($this->queue()->tryPush($session, ['n' => $i]));
         }
 
         self::assertSame(
             ['{"n":6}', '{"n":7}', '{"n":8}', '{"n":9}'],
-            $lists[SseRedisSessionQueue::key('sess-1')],
+            $this->waiting($session),
         );
     }
 
     #[Test]
     public function a_flush_on_disconnect_is_held_to_the_cap_too(): void
     {
-        $lists = [];
-        self::queueOver($lists)->push('sess-1', [['n' => 0], ['n' => 1], ['n' => 2]]);
-        self::queueOver($lists)->push('sess-1', [['n' => 3], ['n' => 4], ['n' => 5]]);
-        self::queueOver($lists)->pushRaw('sess-1', '{"n":6}');
+        $session = $this->session('sess-1');
+        $this->queue()->push($session, [['n' => 0], ['n' => 1], ['n' => 2]]);
+        $this->queue()->push($session, [['n' => 3], ['n' => 4], ['n' => 5]]);
+        $this->queue()->pushRaw($session, '{"n":6}');
 
         // verify:accept-test-change pushRaw now returns a refused frame to the HEAD (tk-sse-requeued-frame-goes-to-the-tail); at the cap the head is the oldest end, so the cap still holds and drops it like any oldest frame.
         self::assertSame(
             ['{"n":2}', '{"n":3}', '{"n":4}', '{"n":5}'],
-            $lists[SseRedisSessionQueue::key('sess-1')],
+            $this->waiting($session),
         );
     }
 
     #[Test]
     public function a_refused_frame_goes_back_to_the_head_and_drains_first(): void
     {
-        $lists = [];
+        $session = $this->session('sess-1');
         // Frames 1, 2, 3 queued; 1 is popped, the socket refuses it, it is requeued.
-        self::queueOver($lists)->push('sess-1', [['n' => 2], ['n' => 3]]);
-        self::queueOver($lists)->pushRaw('sess-1', '{"n":1}');
+        $this->queue()->push($session, [['n' => 2], ['n' => 3]]);
+        $this->queue()->pushRaw($session, '{"n":1}');
 
-        self::assertSame(['{"n":1}', '{"n":2}', '{"n":3}'], $lists[SseRedisSessionQueue::key('sess-1')]);
+        self::assertSame(['{"n":1}', '{"n":2}', '{"n":3}'], $this->waiting($session));
     }
 
     #[Test]
     public function a_list_under_the_cap_is_left_as_it_was(): void
     {
-        $lists = [];
+        $session = $this->session('sess-1');
         for ($i = 0; $i < 4; $i++) {
-            self::queueOver($lists)->tryPush('sess-1', ['n' => $i]);
+            $this->queue()->tryPush($session, ['n' => $i]);
         }
 
-        self::assertCount(4, $lists[SseRedisSessionQueue::key('sess-1')]);
+        self::assertCount(4, $this->waiting($session));
         self::assertSame([], $this->warnings);
     }
 
     #[Test]
     public function the_overflow_is_logged_once_per_session(): void
     {
-        $lists = [];
+        $one = $this->session('sess-1');
+        $two = $this->session('sess-2');
         for ($i = 0; $i < 20; $i++) {
-            self::queueOver($lists)->tryPush('sess-1', ['n' => $i]);
-            self::queueOver($lists)->tryPush('sess-2', ['n' => $i]);
+            $this->queue()->tryPush($one, ['n' => $i]);
+            $this->queue()->tryPush($two, ['n' => $i]);
         }
 
         self::assertCount(2, $this->warnings, implode("\n", $this->warnings));
-        self::assertStringContainsString('"session":"sess-1","depth":5,"cap":4', $this->warnings[0]);
-        self::assertStringContainsString('"session":"sess-2"', $this->warnings[1]);
+        self::assertStringContainsString('"session":"' . $one . '","depth":5,"cap":4', $this->warnings[0]);
+        self::assertStringContainsString('"session":"' . $two . '"', $this->warnings[1]);
     }
 
     #[Test]
     public function a_full_throttle_keeps_its_sessions_and_quiets_new_ones(): void
     {
+        $new = $this->session('new-session');
         $recent = [];
-        for ($i = 0; $i < 1024; $i++) {
+        $held = $this->session('held');
+        $recent[$held] = time();
+        for ($i = 1; $i < 1024; $i++) {
             $recent["held-$i"] = time();
         }
         (new \ReflectionProperty(SseRedisSessionQueue::class, 'overflowWarnedAt'))->setValue(null, $recent);
 
-        $lists = [];
         for ($i = 0; $i < 6; $i++) {
-            self::queueOver($lists)->tryPush('new-session', ['n' => $i]);
-            self::queueOver($lists)->tryPush('held-0', ['n' => $i]);
+            $this->queue()->tryPush($new, ['n' => $i]);
+            $this->queue()->tryPush($held, ['n' => $i]);
         }
 
         self::assertSame([], $this->warnings, 'neither the new session nor a tracked one logged');
-        self::assertCount(4, $lists[SseRedisSessionQueue::key('new-session')], 'the cap holds whether it logs or not');
+        self::assertCount(4, $this->waiting($new), 'the cap holds whether it logs or not');
     }
 
     /** The overflow throttle is per worker, so per process here. */
@@ -169,54 +245,42 @@ final class SseRedisSessionQueueCapTest extends TestCase
         (new \ReflectionProperty(SseRedisSessionQueue::class, 'overflowWarnedAt'))->setValue(null, []);
     }
 
-    /**
-     * A queue over a client that keeps its lists in $lists: RPUSH and LPUSH answer the
-     * new length and LTRIM takes negative indices, as Redis does.
-     *
-     * @param array<string, list<string>> $lists
-     */
-    private static function queueOver(array &$lists): SseRedisSessionQueue
+    private function queue(?Client $client = null): SseRedisSessionQueue
     {
-        $client = new class ($lists) extends Client {
-            /** @param array<string, list<string>> $lists */
-            public function __construct(private array &$lists)
-            {
-            }
-
-            /** @param array<int, mixed> $arguments */
-            public function __call($commandID, $arguments): int
-            {
-                $name = strtoupper($commandID);
-                $key = is_string($arguments[0] ?? null) ? $arguments[0] : '';
-                if ($name === 'RPUSH' || $name === 'LPUSH') {
-                    $values = [];
-                    foreach ((array) ($arguments[1] ?? []) as $value) {
-                        $values[] = is_string($value) ? $value : '';
-                    }
-                    // LPUSH inserts each value at the head in turn, as Redis does.
-                    $this->lists[$key] = $name === 'RPUSH'
-                        ? array_merge($this->lists[$key] ?? [], $values)
-                        : array_merge(array_reverse($values), $this->lists[$key] ?? []);
-
-                    return count($this->lists[$key]);
-                }
-                if ($name === 'LTRIM') {
-                    $start = is_int($arguments[1] ?? null) ? $arguments[1] : 0;
-                    $stop = is_int($arguments[2] ?? null) ? $arguments[2] : -1;
-                    $length = count($this->lists[$key] ?? []);
-                    $from = $start < 0 ? max(0, $length + $start) : $start;
-                    $to = $stop < 0 ? $length + $stop : $stop;
-                    $this->lists[$key] = array_slice($this->lists[$key] ?? [], $from, max(0, $to - $from + 1));
-                }
-
-                return 1;
-            }
-        };
-        $redis = new RedisConnectionPool(1, ['host' => '127.0.0.1']);
-        (new \ReflectionProperty(RedisConnectionPool::class, 'cliFallback'))->setValue($redis, $client);
+        $redis = new RedisConnectionPool(1, $this->server);
+        // Outside a coroutine the pool hands out this one client.
+        (new \ReflectionProperty(RedisConnectionPool::class, 'cliFallback'))->setValue($redis, $client ?? $this->redis);
         $pool = new SseRedisPool();
         (new \ReflectionProperty(SseRedisPool::class, 'pool'))->setValue($pool, $redis);
 
         return new SseRedisSessionQueue($pool);
+    }
+
+    /** @return list<string> */
+    private function waiting(string $session): array
+    {
+        return array_values(array_map(strval(...), $this->redis->lrange(SseRedisSessionQueue::key($session), 0, -1)));
+    }
+
+    /** @return resource Redis tells it every command it runs, a script's too */
+    private function monitor(): mixed
+    {
+        $socket = fsockopen($this->server['host'], $this->server['port'], timeout: 2.0);
+        self::assertIsResource($socket);
+        stream_set_timeout($socket, 5);
+        if (isset($this->server['password'])) {
+            fwrite($socket, "AUTH {$this->server['password']}\r\n");
+            self::assertSame("+OK\r\n", fgets($socket));
+        }
+        fwrite($socket, "MONITOR\r\n");
+        self::assertSame("+OK\r\n", fgets($socket));
+
+        return $socket;
+    }
+
+    /** Named for this run alone: the Redis is the workspace's. */
+    private function session(string $name): string
+    {
+        return $this->sessions[] = $name . '-' . $this->run;
     }
 }

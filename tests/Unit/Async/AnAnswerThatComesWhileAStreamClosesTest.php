@@ -873,8 +873,9 @@ final class AnAnswerThatComesWhileAStreamClosesTest extends TestCase
             });
 
             $clients->push(self::client(static function (string $command, array $arguments) use (&$sent): void {
-                if ($command === 'rpush') {
-                    array_push($sent, ...$arguments[1]);
+                // The frames come last, after the script, two keys and six values.
+                if ($command === 'eval' && $arguments[4] === 'RPUSH') {
+                    array_push($sent, ...array_slice($arguments, 10));
                 }
             }));
             $done = [$ended->pop(1.0), $ended->pop(1.0)];

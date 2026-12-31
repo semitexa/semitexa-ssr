@@ -27,6 +27,9 @@ final class SseRedisSessionQueueCapTest extends TestCase
     /** @var list<string> */
     private array $warnings = [];
 
+    /** @var list<string> */
+    private array $errors = [];
+
     private mixed $previousLogger = null;
 
     private string|false $previousCap = false;
@@ -57,9 +60,15 @@ final class SseRedisSessionQueueCapTest extends TestCase
         $record = function (string $line): void {
             $this->warnings[] = $line;
         };
-        StaticLoggerBridge::set(new class ($record) implements LoggerInterface {
-            /** @param \Closure(string): void $record */
-            public function __construct(private readonly \Closure $record)
+        $recordError = function (string $line): void {
+            $this->errors[] = $line;
+        };
+        StaticLoggerBridge::set(new class ($record, $recordError) implements LoggerInterface {
+            /**
+             * @param \Closure(string): void $record
+             * @param \Closure(string): void $recordError
+             */
+            public function __construct(private readonly \Closure $record, private readonly \Closure $recordError)
             {
             }
 
@@ -70,6 +79,7 @@ final class SseRedisSessionQueueCapTest extends TestCase
 
             public function error(string $message, array $context = []): void
             {
+                ($this->recordError)($message . ' ' . json_encode($context));
             }
 
             public function critical(string $message, array $context = []): void
@@ -92,14 +102,17 @@ final class SseRedisSessionQueueCapTest extends TestCase
 
     protected function tearDown(): void
     {
-        foreach ($this->sessions as $session) {
-            $this->redis->del([SseRedisSessionQueue::key($session)]);
+        try {
+            foreach ($this->sessions as $session) {
+                $this->redis->del([SseRedisSessionQueue::key($session)]);
+            }
+            $this->queue()->clearPending($this->sessions);
+            $this->redis->disconnect();
+        } finally {
+            (new \ReflectionProperty(StaticLoggerBridge::class, 'logger'))->setValue(null, $this->previousLogger);
+            self::forgetWarnings();
+            $this->previousCap === false ? putenv('SSE_SESSION_QUEUE_MAX') : putenv('SSE_SESSION_QUEUE_MAX=' . $this->previousCap);
         }
-        $this->queue()->clearPending($this->sessions);
-        $this->redis->disconnect();
-        (new \ReflectionProperty(StaticLoggerBridge::class, 'logger'))->setValue(null, $this->previousLogger);
-        self::forgetWarnings();
-        $this->previousCap === false ? putenv('SSE_SESSION_QUEUE_MAX') : putenv('SSE_SESSION_QUEUE_MAX=' . $this->previousCap);
     }
 
     /** The order is the guarantee: a sweep that takes the mark finds the frame, and the wake comes last. */
@@ -107,22 +120,32 @@ final class SseRedisSessionQueueCapTest extends TestCase
     public function the_frame_is_written_before_its_mark_and_the_mark_before_the_wake(): void
     {
         $session = $this->session('sess');
+        $list = SseRedisSessionQueue::key($session);
         $socket = $this->monitor();
 
-        self::assertTrue($this->queue()->tryPush(' ' . $session . ' ', ['n' => 1]));
-
         $commands = [];
-        do {
-            $line = (string) fgets($socket);
-            // 1767200000.123456 [0 lua] "RPUSH" "semitexa_sse_queue:…" "…"
-            if (str_contains($line, ' lua] ') && preg_match('/ "([A-Z]+)" "([^"]+)"/i', $line, $m) === 1) {
-                $commands[] = strtoupper($m[1]) . ' ' . preg_replace('/\d+$/', '', $m[2]);
+        try {
+            self::assertTrue($this->queue()->tryPush(' ' . $session . ' ', ['n' => 1]));
+
+            $until = microtime(true) + 10.0;
+            while (microtime(true) < $until && ($line = fgets($socket)) !== false) {
+                // 1767200000.123456 [0 lua] "RPUSH" "semitexa_sse_queue:…" "…"
+                if (!str_contains($line, ' lua] ') || preg_match('/ "([A-Z]+)" "([^"]+)"/i', $line, $m) !== 1) {
+                    continue;
+                }
+                if ($commands === [] && $m[2] !== $list) {
+                    continue; // another script's: this one's commands come in one piece, its list first
+                }
+                $commands[] = strtoupper($m[1]) . ' ' . ($m[2] === $list ? 'the list' : preg_replace('/\d+$/', '', $m[2]));
+                if (strtoupper($m[1]) === 'PUBLISH') {
+                    break;
+                }
             }
-        } while ($line !== '' && !str_contains($line, '"' . $session . '"') || $commands === [] || !str_starts_with(end($commands), 'PUBLISH'));
-        fclose($socket);
-        $list = preg_replace('/\d+$/', '', SseRedisSessionQueue::key($session));
+        } finally {
+            fclose($socket);
+        }
         self::assertSame(
-            ['RPUSH ' . $list, 'EXPIRE ' . $list, 'SADD semitexa_sse_pending:', 'EXPIRE semitexa_sse_pending:', 'PUBLISH semitexa_sse_wake'],
+            ['RPUSH the list', 'EXPIRE the list', 'SADD semitexa_sse_pending:', 'EXPIRE semitexa_sse_pending:', 'PUBLISH semitexa_sse_wake'],
             $commands,
         );
         self::assertSame(['{"n":1}'], $this->waiting($session));
@@ -149,6 +172,10 @@ final class SseRedisSessionQueueCapTest extends TestCase
         }
         self::assertSame(['{"n":1}'], $this->waiting($session));
         self::assertContains($session, $this->queue()->pendingSessions() ?? []);
+        self::assertCount(1, $this->errors);
+        self::assertStringContainsString('Redis SSE wake publish failed', $this->errors[0]);
+        self::assertStringContainsString("run the 'publish' command", $this->errors[0]);
+        self::assertStringContainsString($session, $this->errors[0]);
     }
 
     #[Test]

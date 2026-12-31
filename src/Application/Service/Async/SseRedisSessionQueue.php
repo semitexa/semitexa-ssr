@@ -78,8 +78,8 @@ final class SseRedisSessionQueue implements SseSessionQueueInterface
     /**
      * The frame, then its mark, then the wake: a sweep that takes the mark finds the frame, whenever
      * it runs. A frame that could not be marked is an error, and the caller takes the fallback path (at
-     * worst it arrives twice); a wake that could not be sent is none, or a frame that is in the list
-     * would take that path too. One frame at a time: a long list is more than Lua's unpack() takes.
+     * worst it arrives twice); a wake that could not be sent is answered beside the depth, or a frame that
+     * is in the list would take that path too. One frame at a time: a long list is more than Lua's unpack() takes.
      */
     private const APPEND = <<<'LUA'
         local depth = 0
@@ -88,8 +88,8 @@ final class SseRedisSessionQueue implements SseSessionQueueInterface
         redis.call('EXPIRE', KEYS[1], ARGV[3])
         redis.call('SADD', KEYS[2], ARGV[4])
         redis.call('EXPIRE', KEYS[2], ARGV[5])
-        redis.pcall('PUBLISH', ARGV[6], ARGV[4])
-        return depth
+        local wake = redis.pcall('PUBLISH', ARGV[6], ARGV[4])
+        return {depth, type(wake) == 'table' and wake.err or ''}
         LUA;
 
     /** @var array<string, int> session id => when its overflow was last logged, in this worker */
@@ -234,7 +234,7 @@ final class SseRedisSessionQueue implements SseSessionQueueInterface
     private static function append(Client $redis, string $sessionId, array $encoded, bool $atHead = false): void
     {
         $cap = SseSessionRegistry::queueCap();
-        $depth = $redis->eval(
+        $answer = $redis->eval(
             self::APPEND,
             2,
             self::key($sessionId),
@@ -247,8 +247,12 @@ final class SseRedisSessionQueue implements SseSessionQueueInterface
             self::WAKE_CHANNEL,
             ...$encoded,
         );
+        [$depth, $refused] = is_array($answer) ? $answer + [0, ''] : [0, ''];
         if (is_int($depth) && $depth > $cap) {
             self::reportOverflow($sessionId, $depth, $cap);
+        }
+        if (is_string($refused) && $refused !== '') {
+            self::reportFailure('Redis SSE wake publish failed', new \RuntimeException($refused), ['session_id' => $sessionId]);
         }
     }
 

@@ -252,7 +252,7 @@ final class SseRedisSessionQueueTest extends TestCase
             {
             }
 
-            /** @return int|list<string> */
+            /** @return int|list<int|string> */
             public function __call($commandID, $arguments): int|array
             {
                 $name = strtoupper((string) $commandID);
@@ -275,7 +275,11 @@ final class SseRedisSessionQueueTest extends TestCase
                     return $this->members;
                 }
 
-                return $name === 'PUBLISH' ? 0 : 1;
+                return match ($name) {
+                    'EVAL' => [1, ''],
+                    'PUBLISH' => 0,
+                    default => 1,
+                };
             }
         };
         $redis = new RedisConnectionPool(1, ['host' => '127.0.0.1']);

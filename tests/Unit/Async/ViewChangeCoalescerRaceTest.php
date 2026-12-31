@@ -7,6 +7,7 @@ namespace Semitexa\Ssr\Tests\Unit\Async;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Ssr\Application\Service\Async\ViewChangeCoalescer;
+use Semitexa\Ssr\Tests\Support\ForksProcesses;
 use Swoole\Atomic;
 
 /**
@@ -18,6 +19,8 @@ use Swoole\Atomic;
  */
 final class ViewChangeCoalescerRaceTest extends TestCase
 {
+    use ForksProcesses;
+
     private const RUNS = 50;
 
     private const WORKERS = 4;
@@ -68,23 +71,11 @@ final class ViewChangeCoalescerRaceTest extends TestCase
             $older->set($shown !== null && $shown === $coalescer->peek('stream') ? 0 : 1);
         });
         foreach ($children as $pid) {
-            pcntl_waitpid($pid, $status);
-            self::assertTrue(pcntl_wifexited($status) && pcntl_wexitstatus($status) === 0, 'a burst process failed');
+            // verify:accept-test-change the same check, in ForksProcesses
+            $this->wait($pid);
         }
 
         // Nothing is in flight now: the next command must open the gate again.
         return $older->get() === 1 || !$coalescer->submit('stream', ['q' => 'after']);
-    }
-
-    private function fork(\Closure $body): int
-    {
-        $pid = pcntl_fork();
-        if ($pid === 0) {
-            $body();
-            exit(0);
-        }
-        self::assertGreaterThan(0, $pid, 'fork failed');
-
-        return $pid;
     }
 }

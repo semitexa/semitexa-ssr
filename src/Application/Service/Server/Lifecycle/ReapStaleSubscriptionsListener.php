@@ -140,7 +140,7 @@ final class ReapStaleSubscriptionsListener implements ServerLifecycleListenerInt
         }
         // A view's row too: its streaming id is never reused, so an unswept one
         // leaks for the table's whole life.
-        $viewChanges?->forgetWithout($subscriptions, $now);
+        $viewChanges?->forgetWithout($subscriptions, $now - $maxAgeSeconds);
 
         if ($evicted !== []) {
             StaticLoggerBridge::debug('ssr', 'sse_orphan_subscriptions_reaped', [

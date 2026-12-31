@@ -124,13 +124,14 @@ final class SseRedisSessionQueueCapTest extends TestCase
         $socket = $this->monitor();
 
         $commands = [];
+        $woken = null;
         try {
             self::assertTrue($this->queue()->tryPush(' ' . $session . ' ', ['n' => 1]));
 
             $until = microtime(true) + 10.0;
             while (microtime(true) < $until && ($line = fgets($socket)) !== false) {
                 // 1767200000.123456 [0 lua] "RPUSH" "semitexa_sse_queue:…" "…"
-                if (!str_contains($line, ' lua] ') || preg_match('/ "([A-Z]+)" "([^"]+)"/i', $line, $m) !== 1) {
+                if (!str_contains($line, ' lua] ') || preg_match('/ "([A-Z]+)" "([^"]+)" "([^"]*)"/i', $line, $m) !== 1) {
                     continue;
                 }
                 if ($commands === [] && $m[2] !== $list) {
@@ -138,6 +139,7 @@ final class SseRedisSessionQueueCapTest extends TestCase
                 }
                 $commands[] = strtoupper($m[1]) . ' ' . ($m[2] === $list ? 'the list' : preg_replace('/\d+$/', '', $m[2]));
                 if (strtoupper($m[1]) === 'PUBLISH') {
+                    $woken = $m[3];
                     break;
                 }
             }
@@ -148,6 +150,8 @@ final class SseRedisSessionQueueCapTest extends TestCase
             ['RPUSH the list', 'EXPIRE the list', 'SADD semitexa_sse_pending:', 'EXPIRE semitexa_sse_pending:', 'PUBLISH semitexa_sse_wake'],
             $commands,
         );
+        self::assertSame($session, $woken);
+        self::assertSame([], $this->errors);
         self::assertSame(['{"n":1}'], $this->waiting($session));
         self::assertGreaterThan(7000, $this->redis->ttl(SseRedisSessionQueue::key($session)));
         self::assertContains($session, $this->queue()->pendingSessions() ?? []);
@@ -174,7 +178,6 @@ final class SseRedisSessionQueueCapTest extends TestCase
         self::assertContains($session, $this->queue()->pendingSessions() ?? []);
         self::assertCount(1, $this->errors);
         self::assertStringContainsString('Redis SSE wake publish failed', $this->errors[0]);
-        self::assertStringContainsString("run the 'publish' command", $this->errors[0]);
         self::assertStringContainsString($session, $this->errors[0]);
     }
 

@@ -227,7 +227,7 @@ final class ConnectCoordinator
         foreach (SubscriptionDtoRegistry::streamingIdsOf($sessionId) as $streamingId) {
             if ($this->subscriptions->get($streamingId) === null) { // the full table refused it
                 SubscriptionDtoRegistry::remove($streamingId);
-                $this->viewChanges?->forget($streamingId); // no other worker holds it, and no reaper sees it
+                $this->viewChanges?->forget($streamingId); // no other worker holds it
                 $released[] = $streamingId;
             }
         }

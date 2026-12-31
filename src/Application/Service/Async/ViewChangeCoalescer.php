@@ -154,13 +154,15 @@ final class ViewChangeCoalescer
 
     /**
      * The rows no subscription has: its worker died before {@see forget()}, or another one wrote right after
-     * it. A row is written for a subscription that is there, so one without it is nobody's.
+     * it. A stream that found the table of subscriptions full goes on without a row there, so a view that
+     * still waits for its control is left alone.
      */
-    public function forgetWithout(SubscriptionTable $subscriptions): void
+    public function forgetWithout(SubscriptionTable $subscriptions, int $now): void
     {
         $gone = [];
         foreach ($this->table as $key => $row) {
-            if (is_scalar($key) && !$subscriptions->has((string) $key)) {
+            $waits = is_array($row) && $now - Row::of($row)->int('since') < self::PENDING_SECONDS;
+            if (is_scalar($key) && !$waits && !$subscriptions->has((string) $key)) {
                 $gone[] = (string) $key;
             }
         }

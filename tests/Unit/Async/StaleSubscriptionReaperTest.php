@@ -97,7 +97,13 @@ final class StaleSubscriptionReaperTest extends TestCase
         $views->submit('sse_closed_too', ['page' => 2]);
         self::assertSame(4, $views->count());
 
-        self::assertSame(0, ReapStaleSubscriptionsListener::sweep($table, RerunCoalescer::create(64), 660, time(), $views));
+        $sweep = static fn (int $now): int => ReapStaleSubscriptionsListener::sweep($table, RerunCoalescer::create(64), 660, $now, $views);
+
+        // With the table of subscriptions full a stream is served without a row in it: its view waits for the control.
+        self::assertSame(0, $sweep(time()));
+        self::assertSame(4, $views->count());
+
+        self::assertSame(0, $sweep(time() + ViewChangeCoalescer::PENDING_SECONDS + 1));
 
         self::assertSame(2, $views->count());
         self::assertTrue($views->isPending('sse_open'));

@@ -82,6 +82,28 @@ final class StaleSubscriptionReaperTest extends TestCase
         self::assertSame(0, $views->count(), 'and the row of its view');
     }
 
+    /** A view sent while its stream closes writes its row after the stream has taken it away. */
+    #[Test]
+    public function the_row_of_a_view_goes_when_no_subscription_has_it(): void
+    {
+        $table = SubscriptionTable::create(64);
+        $long = 'sse_' . str_repeat('a', 80);
+        $views = ViewChangeCoalescer::create(64);
+        foreach (['sse_open', $long] as $open) {
+            $table->insert($this->record($open, 'sess_live', 'tenant', ['leads']));
+            $views->submit($open, ['page' => 2]);
+        }
+        $views->submit('sse_closed', ['page' => 2]);
+        $views->submit('sse_closed_too', ['page' => 2]);
+        self::assertSame(4, $views->count());
+
+        self::assertSame(0, ReapStaleSubscriptionsListener::sweep($table, RerunCoalescer::create(64), 660, time(), $views));
+
+        self::assertSame(2, $views->count());
+        self::assertTrue($views->isPending('sse_open'));
+        self::assertTrue($views->isPending($long));
+    }
+
     // -----------------------------------------------------------------------
     // Proof 2 — a LIVE stream is NOT touched (the decisive guarantee)
     // -----------------------------------------------------------------------

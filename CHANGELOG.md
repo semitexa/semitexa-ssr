@@ -8,7 +8,7 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 ## Unreleased
 
 ### Changed
-- A change of a grid's page, search or sort takes no lock between the server's workers. The latest view was shown without it too, so the warning "View-change coalescer lock not acquired in time" and the wait of 0.1 second behind it are gone.
+- A change of a grid's page, search or sort takes no lock between the server's workers. The latest view was shown without it too, so the warning "View-change coalescer lock not acquired in time" and the wait of 0.1 second behind it are gone. A change sent while its page closed left its row in shared memory until a restart; it goes within a minute.
 
 ## 2026.12.30.0435 — 2026-12-30
 

@@ -137,11 +137,10 @@ final class ReapStaleSubscriptionsListener implements ServerLifecycleListenerInt
 
         foreach ($evicted as $streamingId) {
             $coalescer->clearPending($streamingId);
-            // A pending view-change row is the same crash-orphaned coupling:
-            // its streaming id is never reused, so an unswept row leaks for
-            // the table's whole life.
-            $viewChanges?->forget($streamingId);
         }
+        // A view's row too: its streaming id is never reused, so an unswept one
+        // leaks for the table's whole life.
+        $viewChanges?->forgetWithout($subscriptions);
 
         if ($evicted !== []) {
             StaticLoggerBridge::debug('ssr', 'sse_orphan_subscriptions_reaped', [
